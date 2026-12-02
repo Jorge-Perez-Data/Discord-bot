@@ -344,11 +344,9 @@ class VoiceYouTubeBot(commands.Bot):
             )
 
             if player.text_channel is not None:
-                mins = self.cfg.auto_leave_empty_seconds // 60
-                wait_label = f"{mins} minutos" if mins >= 1 and self.cfg.auto_leave_empty_seconds % 60 == 0 else f"{self.cfg.auto_leave_empty_seconds} segundos"
                 try:
                     await player.text_channel.send(
-                        f"👋 Me desconecté de **{channel_name}** porque pasaron {wait_label} sin nadie en el canal."
+                        "👋 Chao giles qliaos, ni ahí con estar solo en el canal a lo arturo albornoz 💀"
                     )
                 except Exception:
                     pass

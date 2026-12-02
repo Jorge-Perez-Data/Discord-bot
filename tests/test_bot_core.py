@@ -639,6 +639,6 @@ def test_auto_leave_when_voice_channel_empty_and_cancel_on_rejoin():
         assert vc.is_connected() is False
         assert vc.stopped_listening is True
         assert len(sent_messages) == 1
-        assert "Me desconecté" in sent_messages[0]
+        assert "Chao giles qliaos" in sent_messages[0]
 
     asyncio.run(_run())
