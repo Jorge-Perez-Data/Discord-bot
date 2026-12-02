@@ -1,12 +1,12 @@
-# Bot de Discord — Música de YouTube + Control por Voz ("El pichula")
+# Bot de Discord — Música de YouTube + Control por Voz
 
 Bot de Discord en Python (`discord.py` + `discord-ext-voice-recv` + `davey`) compatible con el cifrado **DAVE E2EE** obligatorio de Discord:
 
-- **Escucha en vivo el canal de voz** y detecta pedidos hablados como **`"El pichula, pone <canción o video>"`** (también `pon`, `poneme`, `ponete`, `reproduce`, `busca`, `toca`, `play`) y controles por voz (`salta`, `para`, `pausa`, `sigue`).
+- **Escucha en vivo el canal de voz** y detecta pedidos hablados como **`"..., pone <canción o video>"`** (también `pon`, `poneme`, `ponete`, `reproduce`, `busca`, `toca`, `play`) y controles por voz (`salta`, `para`, `pausa`, `sigue`).
 - **Modo de voz híbrido (`hybrid`)**: filtra toda la conversación localmente con `faster-whisper` (gratis, privado y sin límites) y **solo** envía a Groq (`whisper-large-v3-turbo`) los clips donde alguien pidió una canción, logrando máxima precisión en español e inglés.
 - **Reproducción rápida desde YouTube**: streaming directo (`PLAYBACK_MODE=stream`, ~1.5 s) o descarga/conversión a `.mp3` con caché (`PLAYBACK_MODE=mp3`).
 - **Comandos de texto y slash (`/`)**: `/join`, `/play`, `/skip`, `/stop`, `/pause`, `/resume`, `/queue`, `/volume`, `/count`, `/ayuda` (más atajos `!p`, `!pon`, `!pone`, `!musica`, `!yt`).
-- **Contador persistente `!count`**: cuenta cuántas veces cada usuario dice `"pichula"` por texto o por voz (guardado en `counts.json`) y envía un aviso automático al superar las 100 veces.
+- **Contador persistente `!count`**: cuenta cuántas veces cada usuario dice `"..."` por texto o por voz (guardado en `counts.json`) y envía un aviso automático al superar las 100 veces.
 - **Seguridad endurecida**: whitelist estricta de dominios de YouTube (anti-SSRF), `-protocol_whitelist` en FFmpeg, sanitización de rutas, permisos de moderador en comandos administrativos, control de mismo canal de voz, cooldowns, límites de cola/duración y bloqueo de menciones `@everyone`/`@here`/roles.
 - **Listo para GCP 24/7**: incluye `Dockerfile`, `docker-compose.yml`, script `systemd` y guía completa en [DEPLOY_GCP.md](DEPLOY_GCP.md).
 
