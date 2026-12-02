@@ -8,7 +8,7 @@ from typing import Dict, Literal, Optional, Tuple
 
 from config import TriggerEntry
 
-ActionType = Literal["play", "stop", "skip", "pause", "resume"]
+ActionType = Literal["play", "stop", "skip", "pause", "resume", "count"]
 
 _LEAD_ARTICLES = ("el ", "la ", "los ", "las ", "un ", "una ")
 
@@ -139,6 +139,23 @@ _CONTROL_ALIASES: Dict[str, ActionType] = {
     "reanudar": "resume",
     "resume": "resume",
 }
+
+_COUNT_PHRASES = (
+    "dame la cuenta",
+    "dime la cuenta",
+    "pasa la cuenta",
+    "pasame la cuenta",
+    "muestrame la cuenta",
+    "ver la cuenta",
+    "mi cuenta",
+    "la cuenta",
+    "cuantas veces",
+    "cuanto llevo",
+    "cuantas llevo",
+    "mi contador",
+    "el contador",
+    "conteo",
+)
 
 
 @dataclass
@@ -295,8 +312,15 @@ def parse_voice_command(
         after_words = words[wake_span[1] :]
         after_text = " ".join(after_words).strip()
 
-        # Case 1A: Wake word + control word (e.g., "el pichula para", "el pichula skipea esta canción")
+        # Case 1A: Wake word + control word (e.g., "el pichula para", "el pichula skipea esta canción", "el pichula dame la cuenta")
         if after_words:
+            if any(phrase in after_text for phrase in _COUNT_PHRASES):
+                return VoiceCommand(
+                    action="count",
+                    raw_text=transcript,
+                    matched_keyword=wake_word,
+                    source="control",
+                )
             first_meaningful = next((w for w in after_words if w not in _COURTESY_WORDS), "")
             if first_meaningful in _CONTROL_ALIASES and len(after_words) <= 6:
                 return VoiceCommand(

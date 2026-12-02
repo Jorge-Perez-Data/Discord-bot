@@ -152,6 +152,25 @@ class VoiceYouTubeBot(commands.Bot):
     async def on_guild_join(self, guild: discord.Guild) -> None:
         log.info("Bot agregado al servidor: %s (ID: %s)", guild.name, guild.id)
 
+    def _format_count_message(
+        self,
+        guild_id: int,
+        user_id: int,
+        mention: str,
+        *,
+        is_self: bool = True,
+        prefix_mention: bool = False,
+    ) -> str:
+        total = self.counter.get_count(guild_id, user_id)
+        if is_self:
+            lead = f"{mention} — " if prefix_mention else ""
+            msg = f"{lead}Dijiste {total} veces pichula"
+        else:
+            msg = f"{mention} dijo {total} veces pichula"
+        if total > 100:
+            msg += f"\n{mention} parece que te encanta mucho la pichula"
+        return msg
+
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot:
             return
@@ -171,6 +190,26 @@ class VoiceYouTubeBot(commands.Bot):
                         )
                     except Exception:
                         pass
+
+            # Natural text phrase: "el pichula, dame la cuenta" (works without prefix!)
+            if not message.content.startswith(self.cfg.command_prefix):
+                parsed = parse_voice_command(
+                    message.content,
+                    wake_word=self.cfg.wake_word,
+                    triggers={},
+                )
+                if parsed is not None and parsed.action == "count":
+                    try:
+                        reply = self._format_count_message(
+                            message.guild.id,
+                            message.author.id,
+                            message.author.mention,
+                            is_self=True,
+                        )
+                        await message.channel.send(reply)
+                    except Exception:
+                        pass
+                    return
         if message.content.startswith(self.cfg.command_prefix):
             location = f"{message.guild.name} / #{message.channel}" if message.guild else "DM"
             log.info("[Comando recibido] %s | %s: %s", location, message.author, message.content)
@@ -346,27 +385,44 @@ class VoiceYouTubeBot(commands.Bot):
             except Exception:
                 pass
 
-        matched = await self._execute_voice_transcript(guild_id, display_name, transcript)
+        # Count "pichula" spoken in voice BEFORE executing so "el pichula, dame la cuenta"
+        # reflects the up-to-date total immediately.
+        hits = count_pichula_occurrences(transcript) if resolved_id is not None else 0
+        crossed_100 = False
+        if resolved_id is not None and hits > 0:
+            update = self.counter.add(
+                guild_id,
+                resolved_id,
+                hits,
+                display_name=display_name,
+            )
+            crossed_100 = update.crossed_over_100
 
-        # Count "pichula" spoken in voice as well
-        if resolved_id is not None:
-            hits = count_pichula_occurrences(transcript)
-            if hits == 0 and matched and "pichula" in self.cfg.wake_word.lower():
-                hits = 1
-            if hits > 0:
-                update = self.counter.add(
-                    guild_id,
-                    resolved_id,
-                    hits,
-                    display_name=display_name,
+        matched = await self._execute_voice_transcript(
+            guild_id,
+            display_name,
+            transcript,
+            speaker_id=resolved_id,
+            speaker_mention=mention,
+        )
+
+        # If Whisper matched the wake word via fuzzy spelling without literal "pichula"
+        if resolved_id is not None and hits == 0 and matched and "pichula" in self.cfg.wake_word.lower():
+            update = self.counter.add(
+                guild_id,
+                resolved_id,
+                1,
+                display_name=display_name,
+            )
+            crossed_100 = update.crossed_over_100
+
+        if crossed_100 and player.text_channel is not None:
+            try:
+                await player.text_channel.send(
+                    f"{mention} parece que te encanta mucho la pichula"
                 )
-                if update.crossed_over_100 and player.text_channel is not None:
-                    try:
-                        await player.text_channel.send(
-                            f"{mention} parece que te encanta mucho la pichula"
-                        )
-                    except Exception:
-                        pass
+            except Exception:
+                pass
 
     async def _execute_voice_transcript(
         self,
@@ -374,6 +430,8 @@ class VoiceYouTubeBot(commands.Bot):
         speaker_name: str,
         transcript: str,
         *,
+        speaker_id: Optional[int] = None,
+        speaker_mention: str = "",
         bypass_cooldown: bool = False,
     ) -> bool:
         cmd = parse_voice_command(
@@ -406,6 +464,19 @@ class VoiceYouTubeBot(commands.Bot):
             cmd.action,
             cmd.query,
         )
+
+        if cmd.action == "count":
+            if channel and speaker_id is not None:
+                mention_str = speaker_mention or f"<@{speaker_id}>"
+                msg = self._format_count_message(
+                    guild_id,
+                    speaker_id,
+                    mention_str,
+                    is_self=True,
+                    prefix_mention=True,
+                )
+                await channel.send(msg)
+            return True
 
         if cmd.action == "stop":
             async with player.lock:
@@ -540,7 +611,8 @@ class VoiceYouTubeBot(commands.Bot):
                 value=(
                     f"• Di **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `reproduce`)\n"
                     f"• Di **`{self.cfg.wake_word}, reproduce esta canción <nombre>`**\n"
-                    f"• Di **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`**"
+                    f"• Di **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`**\n"
+                    f"• Di **`{self.cfg.wake_word}, dame la cuenta`** para ver cuántas veces dijiste pichula"
                 ),
                 inline=False,
             )
@@ -817,6 +889,8 @@ class VoiceYouTubeBot(commands.Bot):
                 ctx.guild.id,
                 ctx.author.display_name,
                 frase,
+                speaker_id=ctx.author.id,
+                speaker_mention=ctx.author.mention,
                 bypass_cooldown=True,
             )
             if not matched:
@@ -827,7 +901,7 @@ class VoiceYouTubeBot(commands.Bot):
             else:
                 await ctx.send(f"✅ Frase simulada: `{frase}`")
 
-        @self.hybrid_command(name="count", aliases=["contador", "contar"])
+        @self.hybrid_command(name="count", aliases=["contador", "contar", "cuenta"])
         @discord.app_commands.describe(usuario="Usuario a consultar (déjalo vacío para ver el tuyo)")
         async def count_cmd(ctx: commands.Context, usuario: Optional[discord.Member] = None):
             """Muestra cuántas veces dijiste 'pichula' (por texto o por voz)."""
@@ -836,16 +910,12 @@ class VoiceYouTubeBot(commands.Bot):
                 return
 
             target = usuario or ctx.author
-            total = self.counter.get_count(ctx.guild.id, target.id)
-
-            if target.id == ctx.author.id:
-                msg = f"Dijiste {total} veces pichula"
-            else:
-                msg = f"{target.mention} dijo {total} veces pichula"
-
-            if total > 100:
-                msg += f"\n{target.mention} parece que te encanta mucho la pichula"
-
+            msg = self._format_count_message(
+                ctx.guild.id,
+                target.id,
+                target.mention,
+                is_self=(target.id == ctx.author.id),
+            )
             await ctx.send(msg)
 
         @self.hybrid_command(name="ayuda", aliases=["help", "helpbot"])
@@ -861,7 +931,8 @@ class VoiceYouTubeBot(commands.Bot):
                 value=(
                     f"• **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `ponete`, `reproduce`)\n"
                     f"• **`{self.cfg.wake_word}, reproduce esta canción <nombre>`** → Busca y reproduce desde YouTube\n"
-                    f"• **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`** → Controla el audio"
+                    f"• **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`** → Controla el audio\n"
+                    f"• **`{self.cfg.wake_word}, dame la cuenta`** → Muestra cuántas veces dijiste pichula"
                 ),
                 inline=False,
             )

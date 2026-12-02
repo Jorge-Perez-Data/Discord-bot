@@ -162,6 +162,10 @@ def test_matcher_voice_controls_after_wake_word():
     assert parse_voice_command("El pichula, esquipea", wake_word="el pichula", triggers=triggers).action == "skip"
     assert parse_voice_command("El pichula pausa", wake_word="el pichula", triggers=triggers).action == "pause"
     assert parse_voice_command("El pichula sigue", wake_word="el pichula", triggers=triggers).action == "resume"
+    assert parse_voice_command("El pichula, dame la cuenta", wake_word="el pichula", triggers=triggers).action == "count"
+    assert parse_voice_command("El pichula dime la cuenta", wake_word="el pichula", triggers=triggers).action == "count"
+    assert parse_voice_command("El pichula cuantas veces llevo", wake_word="el pichula", triggers=triggers).action == "count"
+    assert has_wake_word_with_payload("El pichula, dame la cuenta", wake_word="el pichula") is False
 
 
 def test_matcher_secondary_trigger_and_unrelated_speech():
@@ -502,7 +506,7 @@ def test_hybrid_stt_mode_gating_and_fallback():
         async def _fake_cloud(wav, *, prompt=""):
             return "El pichula, pone JB the voice"
 
-        async def _fake_exec(guild_id, speaker, text, *, bypass_cooldown=False):
+        async def _fake_exec(guild_id, speaker, text, **kwargs):
             captured.append(text)
             return True
 
