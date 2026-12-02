@@ -70,7 +70,7 @@ También puedes iniciarlo con doble clic en `start.bat`.
 - `/join` (`!join`) — Entra a tu canal de voz y activa la escucha
 - `/play <canción o URL>` (`!play`, `!p`, `!pone`, `!pon`, `!musica`) — Reproduce música de YouTube
 - `/skip`, `/stop`, `/pause`, `/resume`, `/queue`, `/volume <0-150>`
-- `/count [@usuario]` (`!count`) — Muestra cuántas veces se dijo `"pichula"`
+- `/count [@usuario]` (`!count`) — Muestra cuántas veces se dijo `"..."`
 - `/voicedebug` *(Admin)* — Muestra en el chat lo que el bot transcribe
 - `/voiceinterrupt` *(Admin)* — Alterna entre interrumpir la canción actual o añadir a la cola
 - `/ayuda` (`!ayuda`) — Lista completa de comandos
