@@ -57,6 +57,7 @@ class VoiceYouTubeBot(commands.Bot):
         self.guild_voice_interrupt: Dict[int, bool] = {}
         self._last_voice_trigger_at: Dict[int, float] = {}
         self._stt_semaphores: Dict[int, asyncio.Semaphore] = {}
+        self._empty_leave_tasks: Dict[int, asyncio.Task] = {}
         self._startup_done: bool = False
 
     def _get_stt_semaphore(self, guild_id: int) -> asyncio.Semaphore:
@@ -254,7 +255,119 @@ class VoiceYouTubeBot(commands.Bot):
         except Exception:
             log.exception("Error precargando el motor de reconocimiento de voz")
 
+    def _count_human_members(self, vc: discord.VoiceClient) -> int:
+        """Count non-bot users in the bot's voice channel even without intents.members."""
+        channel = vc.channel
+        if channel is None:
+            return 0
+        bot_id = self.user.id if self.user else None
+        voice_states = getattr(channel, "voice_states", None)
+        if isinstance(voice_states, dict):
+            count = 0
+            for user_id in voice_states.keys():
+                if bot_id is not None and user_id == bot_id:
+                    continue
+                member = vc.guild.get_member(user_id)
+                if member is not None and getattr(member, "bot", False):
+                    continue
+                count += 1
+            return count
+        return sum(1 for m in getattr(channel, "members", []) if not getattr(m, "bot", False))
+
+    def _cancel_empty_leave_timer(self, guild_id: int) -> None:
+        task = self._empty_leave_tasks.pop(guild_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _update_empty_channel_timer(self, guild: discord.Guild) -> None:
+        if self.cfg.auto_leave_empty_seconds <= 0:
+            self._cancel_empty_leave_timer(guild.id)
+            return
+
+        vc = guild.voice_client
+        if vc is None or not vc.is_connected() or vc.channel is None:
+            self._cancel_empty_leave_timer(guild.id)
+            return
+
+        humans = self._count_human_members(vc)
+        if humans == 0:
+            existing = self._empty_leave_tasks.get(guild.id)
+            if existing is None or existing.done():
+                log.info(
+                    "Canal '%s' vacío en guild %s; desconectando en %ds si no entra nadie.",
+                    vc.channel.name,
+                    guild.id,
+                    self.cfg.auto_leave_empty_seconds,
+                )
+                self._empty_leave_tasks[guild.id] = asyncio.create_task(
+                    self._auto_leave_after_delay(guild.id)
+                )
+        else:
+            existing = self._empty_leave_tasks.get(guild.id)
+            if existing is not None and not existing.done():
+                log.info("Actividad detectada en '%s'; temporizador de auto-desconexión cancelado.", vc.channel.name)
+            self._cancel_empty_leave_timer(guild.id)
+
+    async def _auto_leave_after_delay(self, guild_id: int) -> None:
+        try:
+            await asyncio.sleep(self.cfg.auto_leave_empty_seconds)
+        except asyncio.CancelledError:
+            return
+
+        try:
+            guild = self.get_guild(guild_id)
+            if guild is None:
+                return
+            vc = guild.voice_client
+            if vc is None or not vc.is_connected() or vc.channel is None:
+                return
+            if self._count_human_members(vc) > 0:
+                return
+
+            player = self.audio.get_player(guild_id)
+            async with player.lock:
+                player.queue.clear()
+                player.current = None
+                if vc.is_playing() or vc.is_paused():
+                    stop_audio_only(vc)
+
+            if hasattr(vc, "is_listening") and vc.is_listening():
+                vc.stop_listening()  # type: ignore[attr-defined]
+
+            channel_name = vc.channel.name
+            await vc.disconnect()
+            log.info(
+                "Desconectado automáticamente de '%s' en guild %s tras %ds vacío.",
+                channel_name,
+                guild_id,
+                self.cfg.auto_leave_empty_seconds,
+            )
+
+            if player.text_channel is not None:
+                mins = self.cfg.auto_leave_empty_seconds // 60
+                wait_label = f"{mins} minutos" if mins >= 1 and self.cfg.auto_leave_empty_seconds % 60 == 0 else f"{self.cfg.auto_leave_empty_seconds} segundos"
+                try:
+                    await player.text_channel.send(
+                        f"👋 Me desconecté de **{channel_name}** porque pasaron {wait_label} sin nadie en el canal."
+                    )
+                except Exception:
+                    pass
+        finally:
+            self._empty_leave_tasks.pop(guild_id, None)
+
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        if before.channel == after.channel:
+            return
+        self._update_empty_channel_timer(member.guild)
+
     async def close(self) -> None:
+        for guild_id in list(self._empty_leave_tasks.keys()):
+            self._cancel_empty_leave_timer(guild_id)
         for vc in list(self.voice_clients):
             try:
                 if isinstance(vc, voice_recv.VoiceRecvClient) and vc.is_listening():
@@ -570,6 +683,7 @@ class VoiceYouTubeBot(commands.Bot):
 
         player = self.audio.get_player(ctx.guild.id)
         player.text_channel = ctx.channel
+        self._update_empty_channel_timer(ctx.guild)
         return vc
 
     async def _require_same_voice_channel(self, ctx: commands.Context) -> discord.VoiceClient | None:
@@ -631,6 +745,7 @@ class VoiceYouTubeBot(commands.Bot):
             if vc is None:
                 return
 
+            self._cancel_empty_leave_timer(ctx.guild.id)
             player = self.audio.get_player(ctx.guild.id)
             async with player.lock:
                 player.queue.clear()

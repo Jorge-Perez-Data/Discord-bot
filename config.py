@@ -44,6 +44,7 @@ class BotConfig:
     # Voice detection / VAD
     wake_word: str = "el pichula"
     voice_cooldown_seconds: float = 3.0
+    auto_leave_empty_seconds: int = 300
     vad_silence_seconds: float = 1.0
     vad_min_speech_seconds: float = 0.45
     vad_max_speech_seconds: float = 8.0
@@ -130,6 +131,7 @@ def load_config(env_path: Path | None = None) -> BotConfig:
         openai_whisper_model=os.getenv("OPENAI_WHISPER_MODEL", "whisper-1").strip(),
         wake_word=os.getenv("WAKE_WORD", "el pichula").strip() or "el pichula",
         voice_cooldown_seconds=float(os.getenv("VOICE_COOLDOWN_SECONDS", "3.0")),
+        auto_leave_empty_seconds=max(0, int(os.getenv("AUTO_LEAVE_EMPTY_SECONDS", "300"))),
         vad_silence_seconds=float(os.getenv("VAD_SILENCE_SECONDS", "1.0")),
         vad_min_speech_seconds=float(os.getenv("VAD_MIN_SPEECH_SECONDS", "0.45")),
         vad_max_speech_seconds=float(os.getenv("VAD_MAX_SPEECH_SECONDS", "8.0")),

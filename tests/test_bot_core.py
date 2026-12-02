@@ -549,3 +549,96 @@ def test_gcp_data_dir_and_ytdlp_cookies_file(tmp_path: Path, monkeypatch):
 
     mgr = YouTubeAudioManager(cfg)
     assert mgr.cookies_path == cookies_file.resolve()
+
+
+def test_auto_leave_when_voice_channel_empty_and_cancel_on_rejoin():
+    from bot import VoiceYouTubeBot
+
+    async def _run():
+        cfg = BotConfig(discord_token="a.b.c", auto_leave_empty_seconds=1)
+        bot = VoiceYouTubeBot(cfg)
+        # Speed up timer for unit test
+        bot.cfg.auto_leave_empty_seconds = 0.08  # type: ignore[assignment]
+
+        disconnected = asyncio.Event()
+        sent_messages: list[str] = []
+
+        class FakeTextChannel:
+            async def send(self, content):
+                sent_messages.append(content)
+
+        class FakeVoiceChannel:
+            def __init__(self, voice_states):
+                self.id = 555
+                self.name = "General"
+                self.voice_states = voice_states
+
+        class FakeVC:
+            def __init__(self, guild, channel):
+                self.guild = guild
+                self.channel = channel
+                self._connected = True
+                self.stopped_listening = False
+
+            def is_connected(self):
+                return self._connected
+
+            def is_playing(self):
+                return False
+
+            def is_paused(self):
+                return False
+
+            def is_listening(self):
+                return not self.stopped_listening
+
+            def stop_listening(self):
+                self.stopped_listening = True
+
+            async def disconnect(self):
+                self._connected = False
+                disconnected.set()
+
+        class FakeGuild:
+            def __init__(self):
+                self.id = 888
+                self.voice_client = None
+
+            def get_member(self, uid):
+                return None  # Simulate intents.members=False (uncached human)
+
+        guild = FakeGuild()
+        # Bot user id = 1; human user id = 999 (uncached in guild.get_member!)
+        bot._connection.user = SimpleNamespace(id=1)  # type: ignore[attr-defined]
+        channel = FakeVoiceChannel(voice_states={1: object(), 999: object()})
+        vc = FakeVC(guild, channel)
+        guild.voice_client = vc
+        bot.get_guild = lambda gid: guild if gid == 888 else None  # type: ignore[method-assign]
+        bot.audio.get_player(888).text_channel = FakeTextChannel()
+
+        # 1. With uncached human present, count must be 1 -> no timer started
+        assert bot._count_human_members(vc) == 1
+        bot._update_empty_channel_timer(guild)
+        assert 888 not in bot._empty_leave_tasks
+
+        # 2. Human leaves -> timer starts; human rejoins quickly -> timer cancelled
+        channel.voice_states = {1: object()}
+        bot._update_empty_channel_timer(guild)
+        assert 888 in bot._empty_leave_tasks
+        await asyncio.sleep(0.02)
+        channel.voice_states = {1: object(), 999: object()}
+        bot._update_empty_channel_timer(guild)
+        assert 888 not in bot._empty_leave_tasks
+        await asyncio.sleep(0.1)
+        assert vc.is_connected() is True
+
+        # 3. Human leaves and stays gone -> bot disconnects cleanly after timeout
+        channel.voice_states = {1: object()}
+        bot._update_empty_channel_timer(guild)
+        await asyncio.wait_for(disconnected.wait(), timeout=1.0)
+        assert vc.is_connected() is False
+        assert vc.stopped_listening is True
+        assert len(sent_messages) == 1
+        assert "Me desconecté" in sent_messages[0]
+
+    asyncio.run(_run())
