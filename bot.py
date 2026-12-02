@@ -540,7 +540,7 @@ class VoiceYouTubeBot(commands.Bot):
                 value=(
                     f"• Di **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `reproduce`)\n"
                     f"• Di **`{self.cfg.wake_word}, reproduce esta canción <nombre>`**\n"
-                    f"• Di **`{self.cfg.wake_word} para`** / **`salta`** / **`pausa`** / **`sigue`**"
+                    f"• Di **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`**"
                 ),
                 inline=False,
             )
@@ -634,7 +634,7 @@ class VoiceYouTubeBot(commands.Bot):
                 log.exception("Error en comando !play")
                 await ctx.send("❌ No se pudo reproducir ese video. Verifica el enlace o intenta otra búsqueda.")
 
-        @self.hybrid_command(name="skip", aliases=["salta", "siguiente"])
+        @self.hybrid_command(name="skip", aliases=["salta", "siguiente", "skipea"])
         async def skip_cmd(ctx: commands.Context):
             """Salta la canción actual."""
             vc = await self._require_same_voice_channel(ctx)
@@ -861,7 +861,7 @@ class VoiceYouTubeBot(commands.Bot):
                 value=(
                     f"• **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `ponete`, `reproduce`)\n"
                     f"• **`{self.cfg.wake_word}, reproduce esta canción <nombre>`** → Busca y reproduce desde YouTube\n"
-                    f"• **`{self.cfg.wake_word} para`** / **`salta`** / **`pausa`** / **`sigue`** → Controla el audio"
+                    f"• **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`** → Controla el audio"
                 ),
                 inline=False,
             )

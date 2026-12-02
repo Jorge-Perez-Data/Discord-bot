@@ -101,16 +101,32 @@ _COURTESY_WORDS = {"por", "favor", "porfa", "porfis", "pls", "please", "oye", "e
 _CONTROL_ALIASES: Dict[str, ActionType] = {
     "para": "stop",
     "parar": "stop",
+    "parala": "stop",
     "detente": "stop",
     "deten": "stop",
     "detener": "stop",
+    "corta": "stop",
+    "cortala": "stop",
+    "apaga": "stop",
+    "apagala": "stop",
+    "frena": "stop",
+    "basta": "stop",
     "callate": "stop",
     "silencio": "stop",
     "stop": "stop",
     "salta": "skip",
     "saltar": "skip",
+    "saltala": "skip",
+    "saltate": "skip",
     "siguiente": "skip",
     "cambia": "skip",
+    "cambiala": "skip",
+    "pasala": "skip",
+    "skipea": "skip",
+    "skippea": "skip",
+    "esquipea": "skip",
+    "skipear": "skip",
+    "skipeala": "skip",
     "skip": "skip",
     "next": "skip",
     "pausa": "pause",
@@ -279,10 +295,10 @@ def parse_voice_command(
         after_words = words[wake_span[1] :]
         after_text = " ".join(after_words).strip()
 
-        # Case 1A: Wake word + control word (e.g., "el pichula para", "el pichula siguiente")
+        # Case 1A: Wake word + control word (e.g., "el pichula para", "el pichula skipea esta canción")
         if after_words:
             first_meaningful = next((w for w in after_words if w not in _COURTESY_WORDS), "")
-            if first_meaningful in _CONTROL_ALIASES and len(after_words) <= 3:
+            if first_meaningful in _CONTROL_ALIASES and len(after_words) <= 6:
                 return VoiceCommand(
                     action=_CONTROL_ALIASES[first_meaningful],
                     raw_text=transcript,

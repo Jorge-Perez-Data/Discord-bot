@@ -154,7 +154,12 @@ def test_matcher_dynamic_youtube_prompt_after_wake_word():
 def test_matcher_voice_controls_after_wake_word():
     triggers = _make_triggers()
     assert parse_voice_command("El pichula para", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("El pichula, para la canción", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("El pichula, corta la música", wake_word="el pichula", triggers=triggers).action == "stop"
     assert parse_voice_command("El pichula siguiente", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, skipea", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, skipea esta canción", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, esquipea", wake_word="el pichula", triggers=triggers).action == "skip"
     assert parse_voice_command("El pichula pausa", wake_word="el pichula", triggers=triggers).action == "pause"
     assert parse_voice_command("El pichula sigue", wake_word="el pichula", triggers=triggers).action == "resume"
 
