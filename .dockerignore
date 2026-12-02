@@ -1,0 +1,16 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+audio_cache/
+debug_clips/
+data/
+counts.json
+cookies.txt
+tests/
+start.bat
+.git/
+*.md
+deploy/

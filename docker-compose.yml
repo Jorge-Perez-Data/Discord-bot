@@ -1,0 +1,26 @@
+services:
+  pichula-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # false = liviano (~60 MB RAM, ideal para GCP e2-micro con STT_PROVIDER=groq)
+        # true  = incluye faster-whisper local (para VMs con >=2 GB RAM en modo hybrid/local)
+        INSTALL_LOCAL_WHISPER: "false"
+    container_name: pichula-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

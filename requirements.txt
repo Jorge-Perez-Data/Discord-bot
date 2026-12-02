@@ -1,0 +1,21 @@
+# Discord bot + soporte de voz y cifrado DAVE (E2EE obligatorio en Discord)
+# Nota: discord.py 2.7.1 requiere davey <0.2.0 (davey 0.2.0 movió la derivación de claves a prepare_transition)
+discord.py[voice]>=2.7.1
+davey>=0.1.6,<0.2.0
+discord-ext-voice-recv @ git+https://github.com/idoldange/discord-ext-voice-recv.git
+
+# Descarga y conversión de YouTube a MP3
+yt-dlp>=2026.1.1
+imageio-ffmpeg>=0.6.0
+
+# Configuración y utilidades
+python-dotenv>=1.0.1
+
+# Reconocimiento de voz (STT)
+# - Modo "local" (100% gratis, sin API key, corre en tu PC):
+faster-whisper>=1.1.0
+# - Modo "google" (gratis sin API key y ligero, usa Google Web Speech):
+SpeechRecognition>=3.10.0
+
+# Pruebas unitarias (opcional para desarrollo)
+pytest>=8.0.0

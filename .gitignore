@@ -1,0 +1,23 @@
+# Credenciales y secretos (NUNCA subir a GitHub)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*cookies*.txt
+cookies.txt
+
+# Entornos virtuales y cachés de Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Datos locales generados en ejecución
+audio_cache/
+debug_clips/
+data/
+counts.json
+*.log

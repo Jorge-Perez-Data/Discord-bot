@@ -1,0 +1,26 @@
+[Unit]
+Description=Pichula Discord Voice & YouTube Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__BOT_USER__
+WorkingDirectory=__BOT_DIR__
+ExecStart=__BOT_DIR__/.venv/bin/python __BOT_DIR__/bot.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+# Endurecimiento básico de systemd
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=__BOT_DIR__
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pichula-bot
+
+[Install]
+WantedBy=multi-user.target
