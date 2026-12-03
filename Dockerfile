@@ -31,7 +31,7 @@ RUN pip install --upgrade pip \
         pip install -r requirements-cloud.txt; \
     fi
 
-COPY --chown=botuser:botgroup bot.py config.py counter.py matcher.py transcriber.py voice_listener.py youtube_player.py triggers.json ./
+COPY --chown=botuser:botgroup bot.py config.py counter.py matcher.py transcriber.py tts.py voice_listener.py youtube_player.py triggers.json ./
 
 RUN mkdir -p /app/data && chown -R botuser:botgroup /app/data
 

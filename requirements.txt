@@ -8,6 +8,9 @@ discord-ext-voice-recv @ git+https://github.com/idoldange/discord-ext-voice-recv
 yt-dlp>=2026.1.1
 imageio-ffmpeg>=0.6.0
 
+# Anuncio por voz (TTS gratuito con voces neuronales en español)
+edge-tts>=7.0.0
+
 # Configuración y utilidades
 python-dotenv>=1.0.1
 

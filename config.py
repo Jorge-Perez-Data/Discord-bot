@@ -59,12 +59,18 @@ class BotConfig:
     ffmpeg_path: str = ""
     ytdlp_cookies_file: str = ""
 
+    # Voice TTS announcements ("Se está reproduciendo ...")
+    tts_announce_enabled: bool = True
+    tts_voice: str = "es-CL-LorenzoNeural"
+    tts_rate: str = "+5%"
+
     # Paths
     base_dir: Path = field(default_factory=lambda: BASE_DIR)
     data_dir: Path = field(default_factory=lambda: BASE_DIR)
     triggers_path: Path = field(default_factory=lambda: BASE_DIR / "triggers.json")
     counts_path: Path = field(default_factory=lambda: BASE_DIR / "counts.json")
     cache_dir: Path = field(default_factory=lambda: BASE_DIR / "audio_cache")
+    tts_cache_dir: Path = field(default_factory=lambda: BASE_DIR / "audio_cache" / "tts")
     debug_clips_dir: Path = field(default_factory=lambda: BASE_DIR / "debug_clips")
 
 
@@ -143,10 +149,14 @@ def load_config(env_path: Path | None = None) -> BotConfig:
         max_cache_files=max(1, int(os.getenv("MAX_CACHE_FILES", "40"))),
         ffmpeg_path=os.getenv("FFMPEG_PATH", "").strip(),
         ytdlp_cookies_file=os.getenv("YTDLP_COOKIES_FILE", "").strip(),
+        tts_announce_enabled=_parse_bool(os.getenv("TTS_ANNOUNCE_ENABLED"), True),
+        tts_voice=os.getenv("TTS_VOICE", "es-CL-LorenzoNeural").strip() or "es-CL-LorenzoNeural",
+        tts_rate=os.getenv("TTS_RATE", "+5%").strip() or "+5%",
         data_dir=data_dir,
         triggers_path=data_dir / "triggers.json",
         counts_path=data_dir / "counts.json",
         cache_dir=data_dir / "audio_cache",
+        tts_cache_dir=data_dir / "audio_cache" / "tts",
         debug_clips_dir=data_dir / "debug_clips",
     )
 

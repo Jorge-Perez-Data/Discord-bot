@@ -325,11 +325,7 @@ class VoiceYouTubeBot(commands.Bot):
                 return
 
             player = self.audio.get_player(guild_id)
-            async with player.lock:
-                player.queue.clear()
-                player.current = None
-                if vc.is_playing() or vc.is_paused():
-                    stop_audio_only(vc)
+            await self.audio.stop_all(vc)
 
             if hasattr(vc, "is_listening") and vc.is_listening():
                 vc.stop_listening()  # type: ignore[attr-defined]
@@ -468,24 +464,37 @@ class VoiceYouTubeBot(commands.Bot):
         if not transcript:
             return
 
-        # Hybrid mode: local Whisper heard "El pichula pone ..." -> send ONLY this clip
-        # to Groq whisper-large-v3-turbo to transcribe the song/artist name accurately.
+        # Hybrid mode: local Whisper heard "El pichula pone ..." or an unrecognized
+        # direct wake-word phrase -> send ONLY this clip to Groq whisper-large-v3-turbo
+        # for accurate Spanish/English command and song title transcription.
+        triggers = self.triggers.all()
         if isinstance(self.transcriber, HybridTranscriber) and has_wake_word_with_payload(
             transcript,
             wake_word=self.cfg.wake_word,
-            triggers=self.triggers.all(),
+            triggers=triggers,
         ):
             refiner_prompt = build_refiner_prompt(self.cfg.wake_word)
             refined = await self.transcriber.refine(wav_bytes, prompt=refiner_prompt)
             if refined:
-                log.info(
-                    "[Voz refinada | %s] %s: %r -> %r",
-                    guild_id,
-                    display_name,
-                    transcript,
-                    refined,
-                )
-                transcript = refined
+                local_cmd = parse_voice_command(transcript, wake_word=self.cfg.wake_word, triggers=triggers)
+                refined_cmd = parse_voice_command(refined, wake_word=self.cfg.wake_word, triggers=triggers)
+                if refined_cmd is not None or local_cmd is None:
+                    log.info(
+                        "[Voz refinada | %s] %s: %r -> %r",
+                        guild_id,
+                        display_name,
+                        transcript,
+                        refined,
+                    )
+                    transcript = refined
+                else:
+                    log.info(
+                        "[Voz refinada descartada | %s] %s: %r (manteniendo local %r)",
+                        guild_id,
+                        display_name,
+                        refined,
+                        transcript,
+                    )
 
         log.info("[Voz | %s] %s: %s", guild_id, display_name, transcript)
 
@@ -555,8 +564,13 @@ class VoiceYouTubeBot(commands.Bot):
 
         now = time.monotonic()
         last = self._last_voice_trigger_at.get(guild_id, 0.0)
-        if not bypass_cooldown and (now - last) < self.cfg.voice_cooldown_seconds:
-            log.debug("Cooldown de voz activo en guild %s, ignorando '%s'", guild_id, transcript)
+        cooldown = (
+            min(1.0, self.cfg.voice_cooldown_seconds)
+            if cmd.action in {"stop", "skip", "pause", "resume"}
+            else self.cfg.voice_cooldown_seconds
+        )
+        if not bypass_cooldown and (now - last) < cooldown:
+            log.info("Cooldown de voz activo en guild %s (%.1fs), ignorando '%s'", guild_id, cooldown, transcript)
             return False
         self._last_voice_trigger_at[guild_id] = now
 
@@ -590,20 +604,17 @@ class VoiceYouTubeBot(commands.Bot):
             return True
 
         if cmd.action == "stop":
-            async with player.lock:
-                player.queue.clear()
-                player.current = None
-                if vc.is_playing() or vc.is_paused():
-                    stop_audio_only(vc)
+            await self.audio.stop_all(vc)
             if channel:
                 await channel.send(f"⏹️ Detenido por voz (**{speaker_name}**: `{transcript}`).")
             return True
 
         if cmd.action == "skip":
-            if vc.is_playing() or vc.is_paused():
-                stop_audio_only(vc)
+            if await self.audio.skip_current(vc):
                 if channel:
                     await channel.send(f"⏭️ Saltado por voz (**{speaker_name}**).")
+            else:
+                log.info("Comando skip por voz de %s ignorado: no hay nada reproduciéndose.", speaker_name)
             return True
 
         if cmd.action == "pause":
@@ -701,6 +712,19 @@ class VoiceYouTubeBot(commands.Bot):
             return None
         return vc
 
+    async def _send_embed_or_text(
+        self,
+        target: commands.Context | discord.abc.Messageable,
+        embed: discord.Embed,
+        fallback_text: str,
+    ) -> None:
+        """Send an embed, falling back cleanly to plain text if Embed Links is disabled."""
+        try:
+            await target.send(embed=embed)
+        except discord.Forbidden:
+            log.warning("Sin permiso 'Insertar enlaces' (Embed Links); enviando respuesta en texto plano.")
+            await target.send(fallback_text)
+
     def _register_commands(self) -> None:
         @self.hybrid_command(name="join", aliases=["entrar", "conectar"])
         async def join_cmd(ctx: commands.Context):
@@ -711,6 +735,12 @@ class VoiceYouTubeBot(commands.Bot):
                 return
 
             self._start_listening(vc)
+            examples = (
+                f"• Di **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `reproduce`)\n"
+                f"• Di **`{self.cfg.wake_word}, reproduce esta canción <nombre>`**\n"
+                f"• Di **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`**\n"
+                f"• Di **`{self.cfg.wake_word} count`** / **`dame la cuenta`** para ver cuántas veces dijiste pichula"
+            )
             embed = discord.Embed(
                 title="🎙️ Bot conectado y escuchando",
                 description=f"Conectado a **{vc.channel.name}**",
@@ -718,23 +748,13 @@ class VoiceYouTubeBot(commands.Bot):
             )
             embed.add_field(name="Palabra clave", value=f"`{self.cfg.wake_word}`", inline=True)
             embed.add_field(name="Motor de voz (STT)", value=f"`{self.transcriber.name}`", inline=True)
-            embed.add_field(
-                name="Ejemplos por voz",
-                value=(
-                    f"• Di **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `reproduce`)\n"
-                    f"• Di **`{self.cfg.wake_word}, reproduce esta canción <nombre>`**\n"
-                    f"• Di **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`**\n"
-                    f"• Di **`{self.cfg.wake_word}, dame la cuenta`** para ver cuántas veces dijiste pichula"
-                ),
-                inline=False,
+            embed.add_field(name="Ejemplos por voz", value=examples, inline=False)
+            fallback = (
+                f"🎙️ **Bot conectado y escuchando** en **{vc.channel.name}**\n"
+                f"Palabra clave: `{self.cfg.wake_word}` | Motor STT: `{self.transcriber.name}`\n"
+                f"{examples}"
             )
-            try:
-                await ctx.send(embed=embed)
-            except discord.Forbidden:
-                await ctx.send(
-                    f"🎙️ Conectado y escuchando en **{vc.channel.name}** "
-                    f"(palabra clave: `{self.cfg.wake_word}`)."
-                )
+            await self._send_embed_or_text(ctx, embed, fallback)
 
         @self.hybrid_command(name="leave", aliases=["salir", "desconectar"])
         async def leave_cmd(ctx: commands.Context):
@@ -744,12 +764,7 @@ class VoiceYouTubeBot(commands.Bot):
                 return
 
             self._cancel_empty_leave_timer(ctx.guild.id)
-            player = self.audio.get_player(ctx.guild.id)
-            async with player.lock:
-                player.queue.clear()
-                player.current = None
-                if vc.is_playing() or vc.is_paused():
-                    vc.stop()
+            await self.audio.stop_all(vc)
             if isinstance(vc, voice_recv.VoiceRecvClient) and vc.is_listening():
                 vc.stop_listening()
             await vc.disconnect()
@@ -807,7 +822,11 @@ class VoiceYouTubeBot(commands.Bot):
                 )
                 if started:
                     if is_slash:
-                        await ctx.send(embed=self.audio.build_now_playing_embed(track))
+                        await self._send_embed_or_text(
+                            ctx,
+                            self.audio.build_now_playing_embed(track),
+                            self.audio.build_now_playing_text(track),
+                        )
                 else:
                     player = self.audio.get_player(ctx.guild.id)
                     await ctx.send(
@@ -825,8 +844,7 @@ class VoiceYouTubeBot(commands.Bot):
             vc = await self._require_same_voice_channel(ctx)
             if vc is None:
                 return
-            if vc.is_playing() or vc.is_paused():
-                stop_audio_only(vc)
+            if await self.audio.skip_current(vc):
                 await ctx.send("⏭️ Canción saltada.")
             else:
                 await ctx.send("No hay nada reproduciéndose ahora.")
@@ -837,12 +855,7 @@ class VoiceYouTubeBot(commands.Bot):
             vc = await self._require_same_voice_channel(ctx)
             if vc is None or not ctx.guild:
                 return
-            player = self.audio.get_player(ctx.guild.id)
-            async with player.lock:
-                player.queue.clear()
-                player.current = None
-                if vc.is_playing() or vc.is_paused():
-                    stop_audio_only(vc)
+            await self.audio.stop_all(vc)
             await ctx.send("⏹️ Reproducción detenida y cola limpiada.")
 
         @self.hybrid_command(name="pause", aliases=["pausa"])
@@ -895,23 +908,34 @@ class VoiceYouTubeBot(commands.Bot):
                 return
 
             lines = []
+            plain_lines = []
             if player.current:
                 lines.append(
                     f"**Ahora:** [{player.current.title}]({player.current.webpage_url}) "
                     f"(`{player.current.duration_formatted}`)"
                 )
+                plain_lines.append(
+                    f"**Ahora:** **{player.current.title}** (`{player.current.duration_formatted}`)"
+                )
             for idx, item in enumerate(list(player.queue)[:10], start=1):
                 lines.append(f"`{idx}.` [{item.title}]({item.webpage_url}) (`{item.duration_formatted}`)")
+                plain_lines.append(f"`{idx}.` {item.title} (`{item.duration_formatted}`)")
 
             if len(player.queue) > 10:
-                lines.append(f"... y {len(player.queue) - 10} más.")
+                extra = f"... y {len(player.queue) - 10} más."
+                lines.append(extra)
+                plain_lines.append(extra)
 
             embed = discord.Embed(
                 title="🎶 Cola de reproducción",
                 description="\n".join(lines),
                 color=discord.Color.blurple(),
             )
-            await ctx.send(embed=embed)
+            await self._send_embed_or_text(
+                ctx,
+                embed,
+                "🎶 **Cola de reproducción**\n" + "\n".join(plain_lines),
+            )
 
         @self.hybrid_command(name="triggers", aliases=["palabras"])
         async def triggers_cmd(ctx: commands.Context):
@@ -929,7 +953,11 @@ class VoiceYouTubeBot(commands.Bot):
                 color=discord.Color.gold(),
             )
             embed.set_footer(text=f"Palabra clave principal: '{self.cfg.wake_word}' | Edita con !addtrigger / !deltrigger")
-            await ctx.send(embed=embed)
+            await self._send_embed_or_text(
+                ctx,
+                embed,
+                "🗣️ **Palabras clave por voz**\n" + "\n".join(lines),
+            )
 
         @self.command(name="addtrigger")
         @commands.has_permissions(manage_guild=True)
@@ -989,6 +1017,17 @@ class VoiceYouTubeBot(commands.Bot):
             mode = "INTERRUMPIR inmediatamente" if not current else "AÑADIR A LA COLA"
             await ctx.send(f"🔀 Cuando hables por voz, el bot ahora va a: **{mode}**.")
 
+        @self.hybrid_command(name="voicetts", aliases=["tts"])
+        @commands.has_permissions(manage_guild=True)
+        async def voicetts_cmd(ctx: commands.Context):
+            """Activa o desactiva la voz que anuncia 'Se está reproduciendo ...'."""
+            if not ctx.guild:
+                return
+            new_state = not self.audio.is_tts_enabled(ctx.guild.id)
+            self.audio.set_tts_enabled(ctx.guild.id, new_state)
+            state = "ACTIVADO" if new_state else "DESACTIVADO"
+            await ctx.send(f"🗣️ Anuncio por voz antes de cada canción: **{state}**.")
+
         @self.hybrid_command(name="testvoice")
         @discord.app_commands.describe(frase="Frase de prueba, ej: El pichula pon Linkin Park")
         @commands.cooldown(1, 3.0, commands.BucketType.user)
@@ -1035,37 +1074,36 @@ class VoiceYouTubeBot(commands.Bot):
         async def ayuda_cmd(ctx: commands.Context):
             """Muestra la guía de comandos por voz y por texto."""
             p = self.cfg.command_prefix
+            voice_help = (
+                f"• **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `ponete`, `reproduce`)\n"
+                f"• **`{self.cfg.wake_word}, reproduce esta canción <nombre>`** → Busca y reproduce desde YouTube\n"
+                f"• **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`** → Controla el audio\n"
+                f"• **`{self.cfg.wake_word} count`** / **`dame la cuenta`** → Muestra cuántas veces dijiste pichula"
+            )
+            text_help = (
+                f"`{p}join` — Conecta y activa escucha por voz\n"
+                f"`{p}leave` — Desconecta el bot\n"
+                f"`{p}play <url o búsqueda>` (o `{p}pone`, `{p}pon`, `{p}musica`, `{p}p`) — Pone música de YouTube\n"
+                f"`{p}skip` / `{p}stop` / `{p}pause` / `{p}resume` / `{p}queue`\n"
+                f"`{p}volume <0-100>` — Ajusta el volumen\n"
+                f"`{p}count [@usuario]` — Muestra cuántas veces dijiste pichula\n"
+                f"`{p}listen` / `{p}stoplisten` — Activar/pausar micrófono del bot\n"
+                f"`{p}voicedebug` — Ver en el chat todo lo que escucha el bot\n"
+                f"`{p}voiceinterrupt` — Elegir si la voz interrumpe o encola\n"
+                f"`{p}voicetts` — Activar/desactivar anuncio por voz ('Se está reproduciendo...')\n"
+                f"`{p}testvoice <frase>` — Probar el reconocimiento sin micrófono"
+            )
             embed = discord.Embed(
                 title="🎧 Bot de Discord — Música + Control por Voz",
                 color=discord.Color.blue(),
             )
-            embed.add_field(
-                name="🎤 Comandos de Voz (hablando en el canal)",
-                value=(
-                    f"• **`{self.cfg.wake_word}, pone <canción o video>`** (también `pon`, `poneme`, `ponete`, `reproduce`)\n"
-                    f"• **`{self.cfg.wake_word}, reproduce esta canción <nombre>`** → Busca y reproduce desde YouTube\n"
-                    f"• **`{self.cfg.wake_word} skipea`** / **`para`** / **`salta`** / **`pausa`** / **`sigue`** → Controla el audio\n"
-                    f"• **`{self.cfg.wake_word}, dame la cuenta`** → Muestra cuántas veces dijiste pichula"
-                ),
-                inline=False,
+            embed.add_field(name="🎤 Comandos de Voz (hablando en el canal)", value=voice_help, inline=False)
+            embed.add_field(name="⌨️ Comandos de Texto (también funcionan con `/`)", value=text_help, inline=False)
+            await self._send_embed_or_text(
+                ctx,
+                embed,
+                f"🎧 **Bot de Discord — Música + Control por Voz**\n\n**🎤 Comandos de Voz:**\n{voice_help}\n\n**⌨️ Comandos de Texto:**\n{text_help}",
             )
-            embed.add_field(
-                name="⌨️ Comandos de Texto (también funcionan con `/`)",
-                value=(
-                    f"`{p}join` — Conecta y activa escucha por voz\n"
-                    f"`{p}leave` — Desconecta el bot\n"
-                    f"`{p}play <url o búsqueda>` (o `{p}pone`, `{p}pon`, `{p}musica`, `{p}p`) — Pone música de YouTube\n"
-                    f"`{p}skip` / `{p}stop` / `{p}pause` / `{p}resume` / `{p}queue`\n"
-                    f"`{p}volume <0-100>` — Ajusta el volumen\n"
-                    f"`{p}count [@usuario]` — Muestra cuántas veces dijiste pichula\n"
-                    f"`{p}listen` / `{p}stoplisten` — Activar/pausar micrófono del bot\n"
-                    f"`{p}voicedebug` — Ver en el chat todo lo que escucha el bot\n"
-                    f"`{p}voiceinterrupt` — Elegir si la voz interrumpe o encola\n"
-                    f"`{p}testvoice <frase>` — Probar el reconocimiento sin micrófono"
-                ),
-                inline=False,
-            )
-            await ctx.send(embed=embed)
 
 
 def _ensure_opus_loaded() -> None:

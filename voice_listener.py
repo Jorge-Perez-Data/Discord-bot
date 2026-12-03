@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+from collections import deque
 import io
 import logging
 import math
@@ -10,7 +11,7 @@ import time
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, Optional
+from typing import Awaitable, Callable, Deque, Dict, Optional, Tuple
 
 import discord
 from discord.ext import voice_recv
@@ -108,6 +109,7 @@ class _UserSpeechBuffer:
     chunks: bytearray = field(default_factory=bytearray)
     started_at: float = field(default_factory=time.monotonic)
     last_voice_at: float = field(default_factory=time.monotonic)
+    last_packet_at: float = field(default_factory=time.monotonic)
     active_voice_bytes: int = 0
 
     @property
@@ -117,6 +119,13 @@ class _UserSpeechBuffer:
     @property
     def active_voice_seconds(self) -> float:
         return self.active_voice_bytes / DISCORD_BYTES_PER_SECOND
+
+
+# Pre-roll / silence padding constants to prevent clipped consonants and smashed words
+_PREROLL_MAX_FRAMES = 10  # ~200ms at 20ms per Discord Opus frame
+_PREROLL_MAX_AGE_SECONDS = 0.45
+_PACKET_GAP_SILENCE_THRESHOLD_SECONDS = 0.08
+_WAV_EDGE_SILENCE_SECONDS = 0.25
 
 
 # Callback receives (user_or_none, resolved_discord_user_id_or_none, wav_bytes)
@@ -157,6 +166,7 @@ class VoiceTriggerSink(voice_recv.AudioSink):
         self.debug_clips_dir = debug_clips_dir
 
         self._buffers: Dict[int, _UserSpeechBuffer] = {}
+        self._preroll: Dict[int, Deque[Tuple[float, bytes]]] = {}
         self._lock = threading.Lock()
         self._logged_first_audio = False
         self._stop_event = threading.Event()
@@ -230,6 +240,11 @@ class VoiceTriggerSink(voice_recv.AudioSink):
             buf = self._buffers.get(key_id)
             if buf is None:
                 if not is_voice:
+                    ring = self._preroll.get(key_id)
+                    if ring is None:
+                        ring = deque(maxlen=_PREROLL_MAX_FRAMES)
+                        self._preroll[key_id] = ring
+                    ring.append((now, pcm))
                     return
                 buf = _UserSpeechBuffer(
                     key_id=key_id,
@@ -237,13 +252,30 @@ class VoiceTriggerSink(voice_recv.AudioSink):
                     user_id=user_id,
                     started_at=now,
                     last_voice_at=now,
+                    last_packet_at=now,
                 )
+                ring = self._preroll.pop(key_id, None)
+                if ring:
+                    for ts, pre_pcm in ring:
+                        if now - ts <= _PREROLL_MAX_AGE_SECONDS:
+                            buf.chunks.extend(pre_pcm)
                 self._buffers[key_id] = buf
             else:
                 if buf.user is None and user is not None:
                     buf.user = user
                 if buf.user_id is None and user_id is not None:
                     buf.user_id = user_id
+
+                # Preserve natural pauses when Discord's voice gate / DTX stops sending RTP packets
+                gap_s = now - buf.last_packet_at
+                if gap_s > _PACKET_GAP_SILENCE_THRESHOLD_SECONDS:
+                    remaining_s = max(0.0, self.max_speech_seconds - buf.total_seconds)
+                    pad_s = min(gap_s - 0.02, self.silence_seconds, remaining_s)
+                    pad_bytes = int(pad_s * DISCORD_BYTES_PER_SECOND)
+                    pad_bytes -= pad_bytes % 12  # Keep 48kHz stereo -> 16kHz mono 3-frame alignment
+                    if pad_bytes > 0:
+                        buf.chunks.extend(b"\x00" * pad_bytes)
+                buf.last_packet_at = now
 
             buf.chunks.extend(pcm)
             if is_voice:
@@ -265,6 +297,9 @@ class VoiceTriggerSink(voice_recv.AudioSink):
                 for key_id, buf in list(self._buffers.items()):
                     if now - buf.last_voice_at >= self.silence_seconds:
                         expired.append(self._buffers.pop(key_id))
+                for key_id, ring in list(self._preroll.items()):
+                    if not ring or (now - ring[-1][0]) > _PREROLL_MAX_AGE_SECONDS * 2:
+                        self._preroll.pop(key_id, None)
 
             for buf in expired:
                 self._finalize_buffer(buf)
@@ -277,7 +312,9 @@ class VoiceTriggerSink(voice_recv.AudioSink):
         if not mono_16k:
             return
 
-        wav_bytes = pcm_to_wav_bytes(mono_16k)
+        # Add brief silence margins so Whisper & Silero VAD don't clip first/last syllables
+        edge_pad = b"\x00" * (int(STT_SAMPLE_RATE * _WAV_EDGE_SILENCE_SECONDS) * STT_SAMPLE_WIDTH)
+        wav_bytes = pcm_to_wav_bytes(edge_pad + mono_16k + edge_pad)
 
         if self.save_debug_clips and self.debug_clips_dir is not None:
             try:
@@ -299,3 +336,4 @@ class VoiceTriggerSink(voice_recv.AudioSink):
         self._stop_event.set()
         with self._lock:
             self._buffers.clear()
+            self._preroll.clear()

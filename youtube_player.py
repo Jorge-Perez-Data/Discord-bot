@@ -15,6 +15,7 @@ import discord
 import yt_dlp
 
 from config import BotConfig, resolve_ffmpeg_executable
+from tts import TTSAnnouncer, build_announcement_text
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +83,8 @@ class GuildAudioPlayer:
         self.queue: Deque[Track] = deque()
         self.current: Optional[Track] = None
         self.text_channel: Optional[discord.abc.Messageable] = None
+        self.playback_id: int = 0
+        self.tts_enabled: Optional[bool] = None
         self.lock = asyncio.Lock()
 
 
@@ -95,11 +98,29 @@ class YouTubeAudioManager:
         self.cfg = cfg
         self.ffmpeg_exe = resolve_ffmpeg_executable(cfg.ffmpeg_path)
         self.cookies_path = self._resolve_cookies_file(cfg.ytdlp_cookies_file, cfg.data_dir)
+        self.tts = TTSAnnouncer(
+            enabled=cfg.tts_announce_enabled,
+            voice=cfg.tts_voice,
+            rate=cfg.tts_rate,
+            output_dir=cfg.tts_cache_dir,
+        )
         self.players: Dict[int, GuildAudioPlayer] = {}
         self._download_locks: Dict[str, asyncio.Lock] = {}
         log.info("FFmpeg detectado en: %s", self.ffmpeg_exe)
+        if cfg.tts_announce_enabled:
+            log.info("Anuncio por voz TTS activo (voz=%s, rate=%s)", cfg.tts_voice, cfg.tts_rate)
         if self.cookies_path:
             log.info("Usando archivo de cookies de YouTube: %s", self.cookies_path)
+
+    def is_tts_enabled(self, guild_id: int) -> bool:
+        player = self.get_player(guild_id)
+        if player.tts_enabled is not None:
+            return player.tts_enabled
+        return self.cfg.tts_announce_enabled
+
+    def set_tts_enabled(self, guild_id: int, enabled: bool) -> None:
+        player = self.get_player(guild_id)
+        player.tts_enabled = enabled
 
     @staticmethod
     def _resolve_cookies_file(configured: str, data_dir: Path) -> Optional[Path]:
@@ -345,6 +366,37 @@ class YouTubeAudioManager:
 
         return discord.PCMVolumeTransformer(raw_source, volume=volume)
 
+    def _build_tts_audio_source(self, tts_path: Path, player_volume: float) -> discord.PCMVolumeTransformer:
+        raw_source = discord.FFmpegPCMAudio(
+            str(tts_path),
+            executable=self.ffmpeg_exe,
+            before_options="-protocol_whitelist file",
+            options="-vn",
+        )
+        # Keep spoken announcement clearly audible even if music volume is lower
+        tts_vol = min(1.25, max(player_volume, 0.85))
+        return discord.PCMVolumeTransformer(raw_source, volume=tts_vol)
+
+    async def skip_current(self, vc: discord.VoiceClient) -> bool:
+        """Skip current playback (including mid-TTS announcement) and advance queue."""
+        player = self.get_player(vc.guild.id)
+        async with player.lock:
+            if not (vc.is_playing() or vc.is_paused()):
+                return False
+            player.playback_id += 1
+            stop_audio_only(vc)
+            return True
+
+    async def stop_all(self, vc: discord.VoiceClient) -> None:
+        """Stop playback (including any pending TTS->track transition) and clear queue."""
+        player = self.get_player(vc.guild.id)
+        async with player.lock:
+            player.queue.clear()
+            player.current = None
+            player.playback_id += 1
+            if vc.is_playing() or vc.is_paused():
+                stop_audio_only(vc)
+
     async def enqueue_or_play(
         self,
         vc: discord.VoiceClient,
@@ -368,6 +420,7 @@ class YouTubeAudioManager:
                     raise UserFacingError(f"La cola ya alcanzó el máximo de {MAX_QUEUE_SIZE} canciones.")
                 if interrupt:
                     player.queue.appendleft(track)
+                    player.playback_id += 1
                     stop_audio_only(vc)  # after-callback will pop & start the track at front
                     return True
                 player.queue.append(track)
@@ -376,6 +429,23 @@ class YouTubeAudioManager:
             player.queue.appendleft(track)
             await self._start_next_locked(vc, player, announce=announce)
             return True
+
+    def _play_track_audio_locked(
+        self,
+        vc: discord.VoiceClient,
+        player: GuildAudioPlayer,
+        track: Track,
+    ) -> None:
+        source = self._build_audio_source(track, player.volume)
+        loop = asyncio.get_running_loop()
+
+        def _after_playback(error: Optional[Exception]) -> None:
+            if error:
+                log.error("Error durante reproducción en guild %s: %s", vc.guild.id, error)
+            if not loop.is_closed():
+                asyncio.run_coroutine_threadsafe(self._on_track_finished(vc), loop)
+
+        vc.play(source, after=_after_playback)
 
     async def _start_next_locked(
         self,
@@ -394,23 +464,71 @@ class YouTubeAudioManager:
 
         track = player.queue.popleft()
         player.current = track
-        source = self._build_audio_source(track, player.volume)
-        loop = asyncio.get_running_loop()
-
-        def _after_playback(error: Optional[Exception]) -> None:
-            if error:
-                log.error("Error durante reproducción en guild %s: %s", vc.guild.id, error)
-            if not loop.is_closed():
-                asyncio.run_coroutine_threadsafe(self._on_track_finished(vc), loop)
-
-        vc.play(source, after=_after_playback)
+        player.playback_id += 1
+        expected_id = player.playback_id
 
         if announce and player.text_channel is not None:
-            embed = self.build_now_playing_embed(track)
-            try:
-                await player.text_channel.send(embed=embed)
-            except Exception:
-                log.debug("No se pudo enviar embed de reproducción al canal de texto.")
+            await self.send_now_playing(player.text_channel, track)
+
+        if self.is_tts_enabled(player.guild_id):
+            spoken_text = build_announcement_text(track.title)
+            tts_path = await self.tts.synthesize_to_file(spoken_text)
+            if not vc.is_connected() or player.playback_id != expected_id:
+                if tts_path is not None:
+                    tts_path.unlink(missing_ok=True)
+                return
+            if tts_path is not None:
+                try:
+                    tts_source = self._build_tts_audio_source(tts_path, player.volume)
+                    loop = asyncio.get_running_loop()
+
+                    def _after_tts(error: Optional[Exception]) -> None:
+                        try:
+                            tts_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        if error:
+                            log.warning("Error reproduciendo anuncio TTS en guild %s: %s", vc.guild.id, error)
+                        if not loop.is_closed():
+                            asyncio.run_coroutine_threadsafe(
+                                self._on_tts_finished(vc, track, expected_id),
+                                loop,
+                            )
+
+                    vc.play(tts_source, after=_after_tts)
+                    return
+                except Exception as exc:
+                    log.warning("Error iniciando audio TTS (%s); reproduciendo canción directamente.", exc)
+                    try:
+                        tts_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+        self._play_track_audio_locked(vc, player, track)
+
+    async def _on_tts_finished(
+        self,
+        vc: discord.VoiceClient,
+        track: Track,
+        expected_id: int,
+    ) -> None:
+        player = self.get_player(vc.guild.id)
+        async with player.lock:
+            if not vc.is_connected():
+                player.current = None
+                return
+            if vc.is_playing() or vc.is_paused():
+                return
+            if player.playback_id == expected_id and player.current is track:
+                try:
+                    self._play_track_audio_locked(vc, player, track)
+                except Exception:
+                    log.exception("Error iniciando canción tras anuncio TTS en guild %s", vc.guild.id)
+                    await self._start_next_locked(vc, player)
+            elif player.queue:
+                await self._start_next_locked(vc, player)
+            else:
+                player.current = None
 
     async def _on_track_finished(self, vc: discord.VoiceClient) -> None:
         player = self.get_player(vc.guild.id)
@@ -429,3 +547,34 @@ class YouTubeAudioManager:
         if track.trigger_phrase:
             embed.set_footer(text=f"Voz detectada: \"{track.trigger_phrase}\"")
         return embed
+
+    def build_now_playing_text(self, track: Track) -> str:
+        lines = [
+            f"▶️ **Reproduciendo:** **{track.title}** (`{track.duration_formatted}`)",
+            f"Pedido por: **{track.requested_by}**",
+        ]
+        if track.webpage_url:
+            lines.append(f"<{track.webpage_url}>")
+        if track.trigger_phrase:
+            lines.append(f"🎙️ Voz detectada: `{track.trigger_phrase}`")
+        return "\n".join(lines)
+
+    async def send_now_playing(
+        self,
+        target: discord.abc.Messageable,
+        track: Track,
+    ) -> None:
+        embed = self.build_now_playing_embed(track)
+        try:
+            await target.send(embed=embed)
+        except discord.Forbidden:
+            log.warning(
+                "Sin permiso 'Insertar enlaces' (Embed Links) en %s; enviando anuncio de reproducción en texto plano.",
+                target,
+            )
+            try:
+                await target.send(self.build_now_playing_text(track))
+            except Exception:
+                log.debug("No se pudo enviar anuncio de reproducción en texto plano.")
+        except Exception:
+            log.debug("No se pudo enviar embed de reproducción al canal de texto.")

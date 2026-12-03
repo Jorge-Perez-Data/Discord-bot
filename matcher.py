@@ -17,8 +17,16 @@ _COURTESY_PREFIXES = (
     "porfa ",
     "porfis ",
     "oye ",
+    "oe ",
+    "ey ",
+    "eh ",
     "please ",
     "pls ",
+    "ya ",
+    "dale ",
+    "weon ",
+    "wn ",
+    "po ",
     "me ",
     "puedes ",
     "podrias ",
@@ -39,6 +47,7 @@ _PLAY_ACTION_PREFIXES = (
     "poner ",
     "pone ",
     "pon ",
+    "poni ",
     "buscame ",
     "busca ",
     "buscar ",
@@ -48,12 +57,20 @@ _PLAY_ACTION_PREFIXES = (
     "colocame ",
     "coloca ",
     "colocar ",
+    "tirame ",
     "tirate ",
+    "tirale ",
     "tira ",
+    "tirar ",
+    "sueltame ",
     "suelta ",
+    "mandame ",
     "mandale ",
+    "manda ",
     "play ",
 )
+
+_PLAY_ACTION_WORDS = frozenset(p.strip() for p in _PLAY_ACTION_PREFIXES)
 
 _PLAY_NOUN_FILLERS = (
     "esta cancion que se llama ",
@@ -96,49 +113,220 @@ _PLAY_NOUN_FILLERS = (
 
 _PLAY_FILLER_PREFIXES = _COURTESY_PREFIXES + _PLAY_ACTION_PREFIXES + _PLAY_NOUN_FILLERS
 
-_COURTESY_WORDS = {"por", "favor", "porfa", "porfis", "pls", "please", "oye", "eh", "ey"}
+_COURTESY_WORDS = {"por", "favor", "porfa", "porfis", "pls", "please", "oye", "oe", "eh", "ey"}
+
+_CONTROL_LEAD_FILLERS = _COURTESY_WORDS | {
+    "me",
+    "puedes",
+    "podrias",
+    "ya",
+    "dale",
+    "weon",
+    "wn",
+    "po",
+    "a",
+    "ver",
+}
+
+_PARA_PREPOSITION_FOLLOWERS = {
+    "mi",
+    "ti",
+    "que",
+    "ver",
+    "jugar",
+    "hacer",
+    "ir",
+    "ser",
+    "estar",
+    "el",
+    "ellos",
+    "nosotros",
+    "eso",
+    "esto",
+}
 
 _CONTROL_ALIASES: Dict[str, ActionType] = {
+    # Stop
     "para": "stop",
     "parar": "stop",
     "parala": "stop",
+    "paralo": "stop",
+    "parate": "stop",
+    "parame": "stop",
     "detente": "stop",
     "deten": "stop",
+    "detenla": "stop",
+    "detenlo": "stop",
     "detener": "stop",
     "corta": "stop",
     "cortala": "stop",
+    "cortalo": "stop",
+    "cortame": "stop",
+    "cortar": "stop",
     "apaga": "stop",
     "apagala": "stop",
+    "apagalo": "stop",
+    "apagar": "stop",
     "frena": "stop",
+    "frenala": "stop",
+    "frenalo": "stop",
+    "frenar": "stop",
+    "quitala": "stop",
+    "quitalo": "stop",
+    "sacala": "stop",
+    "sacalo": "stop",
     "basta": "stop",
     "callate": "stop",
     "silencio": "stop",
     "stop": "stop",
+    # Skip
     "salta": "skip",
+    "saltas": "skip",
     "saltar": "skip",
     "saltala": "skip",
+    "saltalo": "skip",
     "saltate": "skip",
+    "saltame": "skip",
     "siguiente": "skip",
+    "siguente": "skip",
+    "proxima": "skip",
+    "proximo": "skip",
     "cambia": "skip",
+    "cambias": "skip",
+    "cambiar": "skip",
     "cambiala": "skip",
+    "cambialo": "skip",
+    "cambiame": "skip",
+    "pasa": "skip",
+    "pasas": "skip",
+    "pasar": "skip",
     "pasala": "skip",
+    "pasalo": "skip",
     "skipea": "skip",
-    "skippea": "skip",
-    "esquipea": "skip",
+    "skipe": "skip",
+    "skipeas": "skip",
+    "skipeo": "skip",
     "skipear": "skip",
     "skipeala": "skip",
+    "skipealo": "skip",
+    "skipeate": "skip",
+    "skipeame": "skip",
+    "skippea": "skip",
+    "skippe": "skip",
+    "skippeas": "skip",
+    "skippear": "skip",
+    "skippeala": "skip",
+    "skippealo": "skip",
+    "skipia": "skip",
+    "skipiar": "skip",
+    "skipiala": "skip",
+    "skipa": "skip",
+    "skipar": "skip",
     "skip": "skip",
+    "skips": "skip",
+    "esquipea": "skip",
+    "esquipe": "skip",
+    "esquipeas": "skip",
+    "esquipeo": "skip",
+    "esquipear": "skip",
+    "esquipeala": "skip",
+    "esquipealo": "skip",
+    "esquipia": "skip",
+    "esquipiar": "skip",
+    "esquipa": "skip",
+    "esquipar": "skip",
+    "esquip": "skip",
+    "esquiva": "skip",
+    "esquivala": "skip",
+    "esquivar": "skip",
+    "quipea": "skip",
+    "quipe": "skip",
+    "quipa": "skip",
     "next": "skip",
+    # Pause
     "pausa": "pause",
     "pausar": "pause",
+    "pausala": "pause",
+    "pausalo": "pause",
+    "pausame": "pause",
     "pause": "pause",
+    # Resume
     "sigue": "resume",
+    "siguela": "resume",
+    "siguelo": "resume",
     "continua": "resume",
+    "continuala": "resume",
+    "continualo": "resume",
     "continuar": "resume",
     "reanuda": "resume",
+    "reanudala": "resume",
+    "reanudalo": "resume",
     "reanudar": "resume",
+    "despausa": "resume",
+    "despausar": "resume",
+    "despausala": "resume",
+    "despausalo": "resume",
     "resume": "resume",
+    # Count
+    "count": "count",
+    "counts": "count",
+    "account": "count",
+    "caunt": "count",
+    "coun": "count",
+    "cuenta": "count",
+    "contador": "count",
+    "conteo": "count",
 }
+
+_CONTROL_PHRASES: Tuple[Tuple[str, ActionType], ...] = (
+    ("pon la siguiente", "skip"),
+    ("pone la siguiente", "skip"),
+    ("poneme la siguiente", "skip"),
+    ("pon otra", "skip"),
+    ("pone otra", "skip"),
+    ("poneme otra", "skip"),
+    ("otra cancion", "skip"),
+    ("otro tema", "skip"),
+    ("siguiente cancion", "skip"),
+    ("siguiente tema", "skip"),
+    ("pasa a la siguiente", "skip"),
+    ("cambia de cancion", "skip"),
+    ("cambia de tema", "skip"),
+    ("cambia el tema", "skip"),
+    ("cambia la cancion", "skip"),
+    ("salta la cancion", "skip"),
+    ("salta esta", "skip"),
+    ("skipea la cancion", "skip"),
+    ("skipea esta", "skip"),
+    ("esquipe de la", "skip"),
+    ("que bea", "skip"),
+    ("pon pausa", "pause"),
+    ("pone pausa", "pause"),
+    ("ponle pausa", "pause"),
+    ("poner pausa", "pause"),
+    ("pon en pausa", "pause"),
+    ("pone en pausa", "pause"),
+    ("ponle en pausa", "pause"),
+    ("quita pausa", "resume"),
+    ("quita la pausa", "resume"),
+    ("saca pausa", "resume"),
+    ("saca la pausa", "resume"),
+    ("dale play", "resume"),
+    ("pon play", "resume"),
+    ("pone play", "resume"),
+    ("quita la musica", "stop"),
+    ("quita esta musica", "stop"),
+    ("saca la musica", "stop"),
+    ("saca esta musica", "stop"),
+    ("quita la cancion", "stop"),
+    ("saca la cancion", "stop"),
+    ("para la musica", "stop"),
+    ("para la cancion", "stop"),
+    ("corta la musica", "stop"),
+    ("corta la cancion", "stop"),
+)
+
+_FUZZY_CONTROL_KEYS = tuple(k for k in _CONTROL_ALIASES if len(k) >= 5)
 
 _COUNT_PHRASES = (
     "dame la cuenta",
@@ -154,6 +342,9 @@ _COUNT_PHRASES = (
     "cuantas llevo",
     "mi contador",
     "el contador",
+    "mi count",
+    "el count",
+    "dame el count",
     "conteo",
 )
 
@@ -281,6 +472,59 @@ def _is_only_courtesy(text: str) -> bool:
     return not words or all(w in _COURTESY_WORDS for w in words)
 
 
+def _match_control_action(words: list[str]) -> Optional[ActionType]:
+    """
+    Match control actions ('skip', 'stop', 'pause', 'resume', 'count') from
+    normalized words spoken after (or just before) the wake word.
+    Handles natural filler prefixes, multi-word phrases, and Whisper phonetic typos.
+    """
+    if not words:
+        return None
+
+    full_text = " ".join(words)
+    if any(phrase in full_text for phrase in _COUNT_PHRASES):
+        return "count"
+
+    idx = 0
+    while idx < len(words) and words[idx] in _CONTROL_LEAD_FILLERS:
+        idx += 1
+    meaningful = words[idx:]
+    if not meaningful:
+        return None
+
+    meaningful_text = " ".join(meaningful)
+
+    if len(meaningful) <= 8:
+        for phrase, action in _CONTROL_PHRASES:
+            if meaningful_text == phrase or meaningful_text.startswith(f"{phrase} "):
+                return action
+
+    if meaningful == ["play"]:
+        return "resume"
+
+    first = meaningful[0]
+    if first in _CONTROL_ALIASES:
+        if first == "para" and len(meaningful) >= 2 and meaningful[1] in _PARA_PREPOSITION_FOLLOWERS:
+            return None
+        max_words = 5 if first in {"para", "pasa"} else 8
+        if len(meaningful) <= max_words:
+            return _CONTROL_ALIASES[first]
+
+    # Fuzzy fallback for Whisper misspellings of control verbs (e.g., "skipea" -> "esquipe", "skipia")
+    if len(first) >= 5 and first not in _PLAY_ACTION_WORDS and len(meaningful) <= 8:
+        best_action: Optional[ActionType] = None
+        best_ratio = 0.0
+        for key in _FUZZY_CONTROL_KEYS:
+            ratio = SequenceMatcher(None, first, key).ratio()
+            if ratio >= 0.82 and ratio > best_ratio:
+                best_ratio = ratio
+                best_action = _CONTROL_ALIASES[key]
+        if best_action is not None:
+            return best_action
+
+    return None
+
+
 def parse_voice_command(
     transcript: str,
     *,
@@ -292,7 +536,7 @@ def parse_voice_command(
 
     Priority:
       1. Wake word detected (e.g., "El pichula"):
-         - Followed by a control verb ("para", "salta", "pausa", "sigue") -> control command
+         - Followed (or preceded) by a control verb ("skipea", "para", "salta", "pausa", "sigue") -> control command
          - Followed by a query ("El pichula pon linkin park") -> play matching trigger or YouTube search
          - Spoken alone ("El pichula") -> play mapped trigger for wake_word (or search wake_word)
       2. Any configured keyword trigger from triggers.json detected directly in the phrase.
@@ -309,22 +553,28 @@ def parse_voice_command(
     wake_span = _find_phrase_span(norm_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.75)
     if wake_span is not None:
         words = norm_text.split()
+        before_words = words[: wake_span[0]]
         after_words = words[wake_span[1] :]
         after_text = " ".join(after_words).strip()
 
-        # Case 1A: Wake word + control word (e.g., "el pichula para", "el pichula skipea esta canción", "el pichula dame la cuenta")
+        # Case 1A: Wake word + control word/phrase (e.g., "el pichula para", "el pichula skipea esta canción", "el pichula dame la cuenta")
         if after_words:
-            if any(phrase in after_text for phrase in _COUNT_PHRASES):
+            control_action = _match_control_action(after_words)
+            if control_action is not None:
                 return VoiceCommand(
-                    action="count",
+                    action=control_action,
                     raw_text=transcript,
                     matched_keyword=wake_word,
                     source="control",
                 )
-            first_meaningful = next((w for w in after_words if w not in _COURTESY_WORDS), "")
-            if first_meaningful in _CONTROL_ALIASES and len(after_words) <= 6:
+
+        # Case 1A-bis: Control word right BEFORE wake word when nothing follows
+        # (e.g., "skipea, el pichula", "para la música, el pichula")
+        if before_words and len(before_words) <= 5 and (not after_text or _is_only_courtesy(after_text)):
+            pre_action = _match_control_action(before_words)
+            if pre_action is not None:
                 return VoiceCommand(
-                    action=_CONTROL_ALIASES[first_meaningful],
+                    action=pre_action,
                     raw_text=transcript,
                     matched_keyword=wake_word,
                     source="control",
@@ -402,37 +652,69 @@ def has_wake_word_with_payload(
     triggers: Optional[Dict[str, TriggerEntry]] = None,
 ) -> bool:
     """
-    In hybrid STT mode (local gate -> Groq cloud refiner), return True ONLY when
-    local Whisper detected the wake word + a play action + song query
-    (e.g., 'El pichula, pone ...').
+    In hybrid STT mode (local gate -> Groq cloud refiner), return True when:
+      1. Local Whisper detected the wake word + a dynamic play request
+         (e.g., 'El pichula, pone ...') so Groq transcribes song/artist names accurately.
+      2. Local Whisper detected the speaker directly addressing the bot at the start
+         of the utterance ('El pichula <unrecognized words>') so Groq can rescue
+         garbled local verbs (e.g., 'skipea' -> 'que vea', 'pon' -> 'con').
 
-    Normal chat, casual mentions without a play verb, and short control commands
-    ('salta', 'para', 'pausa', 'sigue') return False -> 0 cloud API calls.
+    Normal chat, mid-sentence casual mentions, bare wake word, and already-recognized
+    control commands ('salta', 'skipea', 'para', 'pausa', 'sigue', 'dame la cuenta')
+    return False -> 0 cloud API calls.
     """
     cmd = parse_voice_command(
         transcript,
         wake_word=wake_word,
         triggers=triggers or {},
     )
-    return cmd is not None and cmd.action == "play" and cmd.source == "dynamic"
+    if cmd is not None:
+        return cmd.action == "play" and cmd.source == "dynamic"
+
+    norm_text = normalize_text(transcript)
+    norm_wake = normalize_text(wake_word)
+    if not norm_text or not norm_wake:
+        return False
+
+    wake_span = _find_phrase_span(norm_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.75)
+    if wake_span is None:
+        return False
+
+    words = norm_text.split()
+    before_words = words[: wake_span[0]]
+    after_words = words[wake_span[1] :]
+    if not after_words or len(after_words) > 10:
+        return False
+    if _is_only_courtesy(" ".join(after_words)):
+        return False
+
+    # Only escalate unparsed clips when the user directly addressed the bot at the start
+    # (avoids sending casual mid-sentence mentions like "jaja el pichula vamos a jugar").
+    return all(w in _CONTROL_LEAD_FILLERS for w in before_words)
 
 
 def build_refiner_prompt(wake_word: str) -> str:
     """Bilingual hint for Stage-2 cloud refinement (Groq whisper-large-v3-turbo)."""
     return (
-        f"{wake_word.strip()}, pone. "
-        "Petición de canción o artista de YouTube (nombres en español o inglés)."
+        f"{wake_word.strip()}: pone, poneme, reproduce, skipea, salta, para, pausa, sigue, count, dame la cuenta. "
+        "Comandos de voz o petición de canción o artista de YouTube (nombres en español o inglés)."
     )
 
 
 def build_whisper_prompt(wake_word: str, triggers: Dict[str, TriggerEntry]) -> str:
     """
     Build a concise vocabulary hint so Whisper spells custom keywords (like 'Pichula')
-    properly without giving it full command templates that it could hallucinate on silence.
+    and Spanglish commands ('skipea') properly without full templates that cause hallucinations.
     """
     keywords = [wake_word.strip()]
+    seen_lower = {wake_word.strip().lower()}
     for entry in triggers.values():
-        if entry.keyword and entry.keyword.lower() != wake_word.strip().lower():
+        if entry.keyword and entry.keyword.lower() not in seen_lower:
             keywords.append(entry.keyword)
+            seen_lower.add(entry.keyword.lower())
+    for hint in ("pone", "poneme", "skipea", "salta", "para", "pausa", "sigue", "count"):
+        if hint not in seen_lower:
+            keywords.append(hint)
+            seen_lower.add(hint)
     joined = ", ".join(dict.fromkeys(keywords))
     return f"{joined}."

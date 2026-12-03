@@ -32,7 +32,8 @@ from voice_listener import (
     pcm48k_stereo_to_16k_mono,
     pcm_to_wav_bytes,
 )
-from youtube_player import UserFacingError, YouTubeAudioManager, stop_audio_only
+from youtube_player import Track, UserFacingError, YouTubeAudioManager, stop_audio_only
+from tts import build_announcement_text, clean_title_for_tts
 
 
 def _make_triggers() -> dict[str, TriggerEntry]:
@@ -160,12 +161,30 @@ def test_matcher_voice_controls_after_wake_word():
     assert parse_voice_command("El pichula, skipea", wake_word="el pichula", triggers=triggers).action == "skip"
     assert parse_voice_command("El pichula, skipea esta canción", wake_word="el pichula", triggers=triggers).action == "skip"
     assert parse_voice_command("El pichula, esquipea", wake_word="el pichula", triggers=triggers).action == "skip"
+    # Real Whisper phonetic mishearings from voice logs
+    assert parse_voice_command("El pichula esquipe de la cación.", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula que bea.", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, puedes skipear esta canción", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, pon la siguiente", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, pon otra canción", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("Skipea, el pichula", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("Para la música, el pichula", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("El pichula pon pausa", wake_word="el pichula", triggers=triggers).action == "pause"
+    assert parse_voice_command("El pichula quita la pausa", wake_word="el pichula", triggers=triggers).action == "resume"
+    # Preposition "para" in casual speech must NOT trigger stop
+    assert parse_voice_command("El pichula para mí es el mejor bot", wake_word="el pichula", triggers={}) is None
     assert parse_voice_command("El pichula pausa", wake_word="el pichula", triggers=triggers).action == "pause"
     assert parse_voice_command("El pichula sigue", wake_word="el pichula", triggers=triggers).action == "resume"
     assert parse_voice_command("El pichula, dame la cuenta", wake_word="el pichula", triggers=triggers).action == "count"
     assert parse_voice_command("El pichula dime la cuenta", wake_word="el pichula", triggers=triggers).action == "count"
     assert parse_voice_command("El pichula cuantas veces llevo", wake_word="el pichula", triggers=triggers).action == "count"
+    assert parse_voice_command("El pichula COUNT.", wake_word="el pichula", triggers=triggers).action == "count"
+    assert parse_voice_command("El Pichula Account", wake_word="el pichula", triggers=triggers).action == "count"
+    assert parse_voice_command("El pichula cuenta", wake_word="el pichula", triggers=triggers).action == "count"
+    assert parse_voice_command("El pichula, pone cuenta conmigo", wake_word="el pichula", triggers=triggers).action == "play"
     assert has_wake_word_with_payload("El pichula, dame la cuenta", wake_word="el pichula") is False
+    assert has_wake_word_with_payload("El pichula COUNT.", wake_word="el pichula") is False
+    assert has_wake_word_with_payload("El Pichula Account", wake_word="el pichula") is False
 
 
 def test_matcher_secondary_trigger_and_unrelated_speech():
@@ -477,11 +496,15 @@ def test_stop_audio_only_preserves_voice_listening():
 
 
 def test_hybrid_stt_mode_gating_and_fallback():
-    # Only wake word + non-control payload triggers Groq Stage 2
+    # Only wake word + dynamic payload OR garbled direct command triggers Groq Stage 2
     assert has_wake_word_with_payload("El pichula pon, dey, viva voz.", wake_word="el pichula") is True
     assert has_wake_word_with_payload("El pichula pone JB the voice", wake_word="el pichula") is True
+    assert has_wake_word_with_payload("El pichula con Linkin Park", wake_word="el pichula") is True
+    assert has_wake_word_with_payload("El pichula que vea", wake_word="el pichula") is True
     assert has_wake_word_with_payload("hola chicos vamos a jugar", wake_word="el pichula") is False
+    assert has_wake_word_with_payload("jaja el pichula vamos a jugar", wake_word="el pichula") is False
     assert has_wake_word_with_payload("El pichula salta", wake_word="el pichula") is False
+    assert has_wake_word_with_payload("El pichula esquipe de la cación.", wake_word="el pichula") is False
     assert has_wake_word_with_payload("El pichula", wake_word="el pichula") is False
 
     # Without GROQ_API_KEY, hybrid falls back gracefully to local
@@ -526,6 +549,76 @@ def test_hybrid_stt_mode_gating_and_fallback():
         captured.clear()
         await bot._handle_voice_utterance(999, fake_user, 42, b"RIFFfake")
         assert captured == ["El pichula pon, dey, viva voz."]
+
+        # Verify Groq rescues a garbled local verb ("El pichula que vea" -> "El pichula, skipea")
+        async def _garbled_local(wav, *, prompt=""):
+            return "El pichula que vea."
+
+        async def _rescued_cloud(wav, *, prompt=""):
+            return "El pichula, skipea."
+
+        bot.transcriber.local.transcribe = _garbled_local  # type: ignore[attr-defined]
+        bot.transcriber.cloud.transcribe = _rescued_cloud  # type: ignore[attr-defined]
+        captured.clear()
+        await bot._handle_voice_utterance(999, fake_user, 42, b"RIFFfake")
+        assert captured == ["El pichula, skipea."]
+
+        # Verify valid local command is NOT lost if Groq drops the wake word
+        async def _dropped_wake_cloud(wav, *, prompt=""):
+            return "pone Linkin Park"
+
+        bot.transcriber.local.transcribe = _fake_local  # type: ignore[attr-defined]
+        bot.transcriber.cloud.transcribe = _dropped_wake_cloud  # type: ignore[attr-defined]
+        captured.clear()
+        await bot._handle_voice_utterance(999, fake_user, 42, b"RIFFfake")
+        assert captured == ["El pichula pon, dey, viva voz."]
+
+    asyncio.run(_run())
+
+
+def test_voice_trigger_sink_preserves_dtx_pauses_and_edge_padding():
+    async def _run():
+        captured: list[bytes] = []
+        done = asyncio.Event()
+
+        async def _cb(user, user_id, wav_bytes: bytes):
+            captured.append(wav_bytes)
+            done.set()
+
+        loop = asyncio.get_running_loop()
+        sink = VoiceTriggerSink(
+            loop=loop,
+            on_utterance=_cb,
+            rms_threshold=200,
+            silence_seconds=0.35,
+            min_speech_seconds=0.2,
+            max_speech_seconds=4.0,
+        )
+        try:
+            fake_user = SimpleNamespace(id=555, bot=False, display_name="Speaker")
+            soft_frame = _make_sine_pcm_48k_stereo(0.02, amp=80)  # Below RMS threshold (pre-roll)
+            loud_frame = _make_sine_pcm_48k_stereo(0.02, amp=8000)
+
+            # Soft onset frames before voice threshold triggers
+            for _ in range(3):
+                sink.write(fake_user, SimpleNamespace(pcm=soft_frame))
+            # First word (~0.16s)
+            for _ in range(8):
+                sink.write(fake_user, SimpleNamespace(pcm=loud_frame))
+            # Simulate 0.18s Discord DTX pause where no RTP packets arrive
+            await asyncio.sleep(0.18)
+            # Second word (~0.16s)
+            for _ in range(8):
+                sink.write(fake_user, SimpleNamespace(pcm=loud_frame))
+
+            await asyncio.wait_for(done.wait(), timeout=2.0)
+            assert len(captured) == 1
+            with wave.open(io.BytesIO(captured[0]), "rb") as wf:
+                duration_s = wf.getnframes() / wf.getframerate()
+            # 0.06s pre-roll + 0.32s speech + ~0.16s DTX silence + 0.50s edge padding >= 0.95s
+            assert duration_s >= 0.95
+        finally:
+            sink.cleanup()
 
     asyncio.run(_run())
 
@@ -640,5 +733,146 @@ def test_auto_leave_when_voice_channel_empty_and_cancel_on_rejoin():
         assert vc.stopped_listening is True
         assert len(sent_messages) == 1
         assert "Chao giles qliaos" in sent_messages[0]
+
+    asyncio.run(_run())
+
+
+def test_now_playing_falls_back_to_plain_text_when_embed_links_forbidden(tmp_path: Path):
+    import discord
+
+    async def _run():
+        cfg = BotConfig(discord_token="a.b.c", cache_dir=tmp_path)
+        mgr = YouTubeAudioManager(cfg)
+        track = Track(
+            video_id="abc123",
+            title="CHANEL - JB the Voice",
+            webpage_url="https://www.youtube.com/watch?v=abc123",
+            duration=194,
+            requested_by="Pxixpxe (voz)",
+            trigger_phrase="El pichula, pone JB the voice",
+        )
+
+        sent_texts: list[str] = []
+
+        class FakeNoEmbedChannel:
+            async def send(self, content=None, *, embed=None):
+                if embed is not None:
+                    resp = SimpleNamespace(status=403, reason="Forbidden")
+                    raise discord.Forbidden(resp, {"code": 50013, "message": "Missing Permissions"})
+                sent_texts.append(content)
+
+        await mgr.send_now_playing(FakeNoEmbedChannel(), track)
+        assert len(sent_texts) == 1
+        assert "Reproduciendo" in sent_texts[0]
+        assert "CHANEL - JB the Voice" in sent_texts[0]
+        assert "3:14" in sent_texts[0]
+        assert "Pxixpxe (voz)" in sent_texts[0]
+        assert "El pichula, pone JB the voice" in sent_texts[0]
+
+    asyncio.run(_run())
+
+
+def test_tts_title_cleaning_and_announcement_text():
+    assert build_announcement_text("CHANEL - JB the Voice ( VideoLyric )") == (
+        "Se está reproduciendo CHANEL - JB the Voice"
+    )
+    assert build_announcement_text("Linkin Park - In The End [Official HD Music Video]") == (
+        "Se está reproduciendo Linkin Park - In The End"
+    )
+    assert build_announcement_text("Bad Bunny - Tití Me Preguntó (Video Oficial) | Un Verano Sin Ti") == (
+        "Se está reproduciendo Bad Bunny - Tití Me Preguntó, Un Verano Sin Ti"
+    )
+    assert clean_title_for_tts("   ") == "esta canción"
+    long_clean = clean_title_for_tts("palabra " * 30, max_length=40)
+    assert len(long_clean) <= 40
+
+
+def test_tts_plays_before_song_and_respects_skip_and_stop(tmp_path: Path):
+    async def _run():
+        cfg = BotConfig(
+            discord_token="a.b.c",
+            cache_dir=tmp_path,
+            tts_cache_dir=tmp_path / "tts",
+            tts_announce_enabled=True,
+        )
+        mgr = YouTubeAudioManager(cfg)
+
+        played: list[str] = []
+        tts_calls: list[str] = []
+
+        async def _fake_synth(text: str):
+            tts_calls.append(text)
+            p = tmp_path / "tts" / f"fake_{len(tts_calls)}.mp3"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"ID3fake")
+            return p
+
+        mgr.tts.synthesize_to_file = _fake_synth  # type: ignore[method-assign]
+        mgr._build_tts_audio_source = lambda path, vol: f"TTS:{path.name}"  # type: ignore[method-assign]
+        mgr._build_audio_source = lambda track, vol: f"TRACK:{track.video_id}"  # type: ignore[method-assign]
+
+        class FakeVC:
+            def __init__(self):
+                self.guild = SimpleNamespace(id=777)
+                self._playing = False
+                self._after = None
+
+            def is_connected(self):
+                return True
+
+            def is_playing(self):
+                return self._playing
+
+            def is_paused(self):
+                return False
+
+            def play(self, source, *, after=None):
+                played.append(source)
+                self._playing = True
+                self._after = after
+
+            def finish_current(self):
+                cb = self._after
+                self._playing = False
+                self._after = None
+                if cb:
+                    cb(None)
+
+            def stop_playing(self):
+                self.finish_current()
+
+        vc = FakeVC()
+        track1 = Track("vid1", "CHANEL - JB the Voice ( VideoLyric )", "https://youtu.be/vid1", 194, "Kyor")
+        track2 = Track("vid2", "In The End (Official Video)", "https://youtu.be/vid2", 216, "Kyor")
+
+        # 1. Normal flow: TTS plays first -> finishes (temp file deleted) -> Track 1 plays
+        await mgr.enqueue_or_play(vc, track1, announce=False)
+        assert played == ["TTS:fake_1.mp3"]
+        assert tts_calls == ["Se está reproduciendo CHANEL - JB the Voice"]
+        assert (tmp_path / "tts" / "fake_1.mp3").exists()
+
+        vc.finish_current()
+        await asyncio.sleep(0.05)
+        assert not (tmp_path / "tts" / "fake_1.mp3").exists()
+        assert played == ["TTS:fake_1.mp3", "TRACK:vid1"]
+
+        # 2. Skip mid-TTS: enqueue track2 while track1 plays, finish track1 -> track2 TTS starts -> skip_current cancels track2!
+        await mgr.enqueue_or_play(vc, track2, announce=False)
+        vc.finish_current()
+        await asyncio.sleep(0.05)
+        assert played[-1] == "TTS:fake_2.mp3"
+
+        skipped = await mgr.skip_current(vc)
+        assert skipped is True
+        await asyncio.sleep(0.05)
+        # Track 2 audio must NOT have played because it was skipped during its TTS intro
+        assert "TRACK:vid2" not in played
+
+        # 3. Stop mid-TTS: start track1 again -> stop_all cancels track1 cleanly
+        await mgr.enqueue_or_play(vc, track1, announce=False)
+        assert played[-1] == "TTS:fake_3.mp3"
+        await mgr.stop_all(vc)
+        await asyncio.sleep(0.05)
+        assert played.count("TRACK:vid1") == 1
 
     asyncio.run(_run())
