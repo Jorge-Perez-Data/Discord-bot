@@ -55,6 +55,8 @@ class BotConfig:
     # Playback / YouTube
     playback_mode: str = "stream"  # stream | mp3
     default_volume: float = 0.6
+    normalize_audio: bool = True
+    normalize_target_lufs: float = -16.0
     max_cache_files: int = 40
     ffmpeg_path: str = ""
     ytdlp_cookies_file: str = ""
@@ -146,6 +148,8 @@ def load_config(env_path: Path | None = None) -> BotConfig:
         voice_debug_transcripts=_parse_bool(os.getenv("VOICE_DEBUG_TRANSCRIPTS"), False),
         playback_mode=os.getenv("PLAYBACK_MODE", "stream").strip().lower(),
         default_volume=max(0.0, min(2.0, float(os.getenv("DEFAULT_VOLUME", "0.6")))),
+        normalize_audio=_parse_bool(os.getenv("NORMALIZE_AUDIO"), True),
+        normalize_target_lufs=max(-24.0, min(-8.0, float(os.getenv("NORMALIZE_TARGET_LUFS", "-16.0")))),
         max_cache_files=max(1, int(os.getenv("MAX_CACHE_FILES", "40"))),
         ffmpeg_path=os.getenv("FFMPEG_PATH", "").strip(),
         ytdlp_cookies_file=os.getenv("YTDLP_COOKIES_FILE", "").strip(),

@@ -343,13 +343,20 @@ class YouTubeAudioManager:
             trigger_phrase=trigger_phrase,
         )
 
+    def _audio_ffmpeg_options(self) -> str:
+        if self.cfg.normalize_audio:
+            target_i = max(-24.0, min(-8.0, float(self.cfg.normalize_target_lufs)))
+            return f"-vn -af loudnorm=I={target_i:.1f}:TP=-1.5:LRA=11"
+        return "-vn"
+
     def _build_audio_source(self, track: Track, volume: float) -> discord.PCMVolumeTransformer:
+        ffmpeg_opts = self._audio_ffmpeg_options()
         if track.mp3_path is not None:
             raw_source = discord.FFmpegPCMAudio(
                 str(track.mp3_path),
                 executable=self.ffmpeg_exe,
                 before_options="-protocol_whitelist file",
-                options="-vn",
+                options=ffmpeg_opts,
             )
         elif track.stream_url is not None:
             raw_source = discord.FFmpegPCMAudio(
@@ -359,7 +366,7 @@ class YouTubeAudioManager:
                     "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
                     "-protocol_whitelist https,tcp,tls,crypto"
                 ),
-                options="-vn",
+                options=ffmpeg_opts,
             )
         else:
             raise RuntimeError("El track no tiene archivo MP3 ni stream URL.")

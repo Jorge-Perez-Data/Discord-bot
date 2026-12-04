@@ -876,3 +876,34 @@ def test_tts_plays_before_song_and_respects_skip_and_stop(tmp_path: Path):
         assert played.count("TRACK:vid1") == 1
 
     asyncio.run(_run())
+
+
+def test_audio_normalization_equalizes_quiet_and_loud_tracks(tmp_path: Path):
+    from youtube_player import Track
+
+    quiet_wav = tmp_path / "quiet.wav"
+    loud_wav = tmp_path / "loud.wav"
+
+    def _write_tone(path: Path, amp: int) -> None:
+        samples = [int(amp * math.sin(2.0 * math.pi * 440.0 * i / STT_SAMPLE_RATE)) for i in range(STT_SAMPLE_RATE * 3)]
+        path.write_bytes(pcm_to_wav_bytes(struct.pack(f"<{len(samples)}h", *samples)))
+
+    _write_tone(quiet_wav, 1200)
+    _write_tone(loud_wav, 28000)
+
+    cfg = BotConfig(discord_token="a.b.c", normalize_audio=True, normalize_target_lufs=-16.0)
+    mgr = YouTubeAudioManager(cfg)
+
+    def _avg_rms(path: Path) -> float:
+        track = Track(video_id="t", title="t", webpage_url="https://youtu.be/t", duration=3, requested_by="u", mp3_path=path)
+        src = mgr._build_audio_source(track, 1.0)
+        try:
+            vals = [calculate_rms(src.read()) for _ in range(120)][40:]
+            return sum(vals) / len(vals)
+        finally:
+            src.cleanup()
+
+    rms_quiet = _avg_rms(quiet_wav)
+    rms_loud = _avg_rms(loud_wav)
+    assert rms_quiet > 2000
+    assert abs(rms_quiet - rms_loud) / max(rms_quiet, rms_loud) < 0.05
