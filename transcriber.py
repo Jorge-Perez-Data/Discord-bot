@@ -4,6 +4,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import threading
 import wave
 from abc import ABC, abstractmethod
@@ -19,17 +20,24 @@ log = logging.getLogger(__name__)
 _HALLUCINATION_SUBSTRINGS = (
     "subtitulos realizados",
     "subtítulos realizados",
+    "subtitulos por",
+    "subtítulos por",
     "amara.org",
     "gracias por ver",
     "suscribete",
     "suscríbete",
     "dale like",
+    "comparte este video",
+    "nos vemos en el proximo video",
+    "nos vemos en el próximo video",
     "muchas gracias por su atencion",
     "muchas gracias por su atención",
 )
 
+_REPEATED_PHRASE_RE = re.compile(r"\b(\w+(?:\s+\w+){0,3})(?:[\s,.;:!¡?¿]+\1){2,}\b", re.IGNORECASE)
 
-def _clean_transcript(text: str) -> str:
+
+def _clean_transcript(text: str, *, prompt: str = "") -> str:
     cleaned = " ".join(text.strip().split())
     lower = cleaned.lower()
     if not cleaned:
@@ -38,6 +46,17 @@ def _clean_transcript(text: str) -> str:
         if bad in lower:
             log.debug("Descartando posible alucinación STT: %r", cleaned)
             return ""
+    # Reject exact prompt echoes (e.g. Whisper returning the bare initial_prompt on noise)
+    if prompt:
+        norm_out = re.sub(r"[^a-z0-9\s]", "", lower).strip()
+        norm_prompt = re.sub(r"[^a-z0-9\s]", "", prompt.lower()).strip()
+        if norm_out and norm_prompt and norm_out == norm_prompt:
+            log.debug("Descartando eco exacto de initial_prompt STT: %r", cleaned)
+            return ""
+    # Reject repetitive hallucination loops (e.g., "gracias, gracias, gracias")
+    if _REPEATED_PHRASE_RE.search(cleaned):
+        log.debug("Descartando bucle repetitivo STT: %r", cleaned)
+        return ""
     return cleaned
 
 
@@ -137,7 +156,7 @@ class LocalWhisperTranscriber(BaseTranscriber):
                 "speech_pad_ms": 300,
             },
             no_speech_threshold=0.55,
-            log_prob_threshold=-1.0,
+            log_prob_threshold=-1.15,
             compression_ratio_threshold=2.2,
             condition_on_previous_text=False,
         )
@@ -150,7 +169,7 @@ class LocalWhisperTranscriber(BaseTranscriber):
             no_speech = getattr(seg, "no_speech_prob", 0.0)
             avg_logprob = getattr(seg, "avg_logprob", 0.0)
             comp_ratio = getattr(seg, "compression_ratio", 1.0)
-            if no_speech >= 0.55 or avg_logprob < -1.0 or comp_ratio > 2.2:
+            if no_speech >= 0.55 or avg_logprob < -1.15 or comp_ratio > 2.2:
                 log.debug(
                     "Descartando segmento dudoso STT (no_speech=%.2f, logprob=%.2f, comp=%.2f): %r",
                     no_speech,
@@ -162,7 +181,7 @@ class LocalWhisperTranscriber(BaseTranscriber):
             valid_parts.append(seg_text)
 
         text = " ".join(valid_parts)
-        return _clean_transcript(text)
+        return _clean_transcript(text, prompt=prompt)
 
     async def transcribe(self, wav_bytes: bytes, *, prompt: str = "") -> str:
         return await asyncio.to_thread(self._transcribe_sync, wav_bytes, prompt)
@@ -208,7 +227,8 @@ class OpenAICompatibleTranscriber(BaseTranscriber):
             form.add_field("language", self.language)
         if prompt:
             form.add_field("prompt", prompt)
-        form.add_field("response_format", "json")
+        form.add_field("response_format", "verbose_json")
+        form.add_field("temperature", "0")
 
         headers = {"Authorization": f"Bearer {self.api_key}"}
 
@@ -218,7 +238,33 @@ class OpenAICompatibleTranscriber(BaseTranscriber):
                 raise RuntimeError(f"Error API STT ({resp.status}): {body[:300]}")
             payload = await resp.json()
 
-        return _clean_transcript(str(payload.get("text", "")))
+        segments = payload.get("segments")
+        if isinstance(segments, list) and segments:
+            valid_parts: list[str] = []
+            for seg in segments:
+                if not isinstance(seg, dict):
+                    continue
+                seg_text = str(seg.get("text") or "").strip()
+                if not seg_text:
+                    continue
+                no_speech = float(seg.get("no_speech_prob", 0.0))
+                avg_logprob = float(seg.get("avg_logprob", 0.0))
+                comp_ratio = float(seg.get("compression_ratio", 1.0))
+                if no_speech >= 0.55 or avg_logprob < -1.15 or comp_ratio > 2.2:
+                    log.debug(
+                        "Descartando segmento dudoso cloud STT (no_speech=%.2f, logprob=%.2f, comp=%.2f): %r",
+                        no_speech,
+                        avg_logprob,
+                        comp_ratio,
+                        seg_text,
+                    )
+                    continue
+                valid_parts.append(seg_text)
+            raw_text = " ".join(valid_parts)
+        else:
+            raw_text = str(payload.get("text", ""))
+
+        return _clean_transcript(raw_text, prompt=prompt)
 
     async def close(self) -> None:
         if self._session and not self._session.closed:

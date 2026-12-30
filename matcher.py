@@ -197,9 +197,6 @@ _CONTROL_ALIASES: Dict[str, ActionType] = {
     "cambiala": "skip",
     "cambialo": "skip",
     "cambiame": "skip",
-    "pasa": "skip",
-    "pasas": "skip",
-    "pasar": "skip",
     "pasala": "skip",
     "pasalo": "skip",
     "skipea": "skip",
@@ -235,10 +232,6 @@ _CONTROL_ALIASES: Dict[str, ActionType] = {
     "esquipiar": "skip",
     "esquipa": "skip",
     "esquipar": "skip",
-    "esquip": "skip",
-    "esquiva": "skip",
-    "esquivala": "skip",
-    "esquivar": "skip",
     "quipea": "skip",
     "quipe": "skip",
     "quipa": "skip",
@@ -267,13 +260,11 @@ _CONTROL_ALIASES: Dict[str, ActionType] = {
     "despausala": "resume",
     "despausalo": "resume",
     "resume": "resume",
-    # Count
+    # Count (avoid bare "cuenta" as a standalone trigger; require explicit phrases like "dame la cuenta")
     "count": "count",
     "counts": "count",
     "account": "count",
     "caunt": "count",
-    "coun": "count",
-    "cuenta": "count",
     "contador": "count",
     "conteo": "count",
 }
@@ -324,9 +315,54 @@ _CONTROL_PHRASES: Tuple[Tuple[str, ActionType], ...] = (
     ("para la cancion", "stop"),
     ("corta la musica", "stop"),
     ("corta la cancion", "stop"),
+    ("pasa la cancion", "skip"),
+    ("pasa este tema", "skip"),
+    ("pasa esta cancion", "skip"),
 )
 
-_FUZZY_CONTROL_KEYS = tuple(k for k in _CONTROL_ALIASES if len(k) >= 5)
+# Restrict fuzzy control matching to distinctive roots (>=6 chars) to prevent false
+# positives on everyday words like "equipo", "falta", "cuentos", "pasta", "carta".
+_FUZZY_CONTROL_KEYS = (
+    "skipea",
+    "skipear",
+    "skipeala",
+    "skippea",
+    "skippear",
+    "esquipea",
+    "esquipear",
+    "siguiente",
+    "detente",
+    "detener",
+    "reanuda",
+    "reanudar",
+    "despausa",
+    "despausar",
+    "contador",
+)
+
+# Conversational verbs that are only safe right after the wake word in short commands
+_AMBIGUOUS_SINGLE_CONTROLS = frozenset({"para", "cambia", "sigue", "salta", "corta"})
+
+# Only unambiguous commands may appear BEFORE the wake word ("skipea, el pichula")
+_PRE_WAKE_SAFE_WORDS = frozenset(
+    {
+        "skipea",
+        "skippea",
+        "esquipea",
+        "skip",
+        "skipeala",
+        "saltala",
+        "detente",
+        "stop",
+        "pausa",
+        "pausala",
+        "despausa",
+        "reanuda",
+        "silencio",
+        "callate",
+        "count",
+    }
+)
 
 _COUNT_PHRASES = (
     "dame la cuenta",
@@ -335,8 +371,6 @@ _COUNT_PHRASES = (
     "pasame la cuenta",
     "muestrame la cuenta",
     "ver la cuenta",
-    "mi cuenta",
-    "la cuenta",
     "cuantas veces",
     "cuanto llevo",
     "cuantas llevo",
@@ -345,6 +379,7 @@ _COUNT_PHRASES = (
     "mi count",
     "el count",
     "dame el count",
+    "dime el count",
     "conteo",
 )
 
@@ -400,6 +435,11 @@ def _find_phrase_span(
         best_ratio = 0.0
         for i in range(len(text_words) - n + 1):
             window = " ".join(text_words[i : i + n])
+            # Guard against drastically shorter/longer words falsely matching (e.g. "chula" vs "pichula")
+            if abs(len(window) - len(norm_phrase)) > max(2, len(norm_phrase) // 4):
+                continue
+            if n == 1 and len(window) < len(norm_phrase) - 1:
+                continue
             ratio = SequenceMatcher(None, window, norm_phrase).ratio()
             if ratio >= fuzzy_threshold and ratio > best_ratio:
                 best_ratio = ratio
@@ -408,7 +448,8 @@ def _find_phrase_span(
             return best_span
 
     # 3. If phrase starts with an article (e.g., "el pichula"), also match core word ("pichula")
-    # when the core is distinctive (>= 6 chars).
+    # when the core is distinctive (>= 6 chars), using a strict threshold so unrelated words
+    # like "pelicula" (0.80) or "chula" (0.83) do NOT trigger false positives.
     for article in _LEAD_ARTICLES:
         if norm_phrase.startswith(article):
             core = norm_phrase[len(article) :].strip()
@@ -417,7 +458,7 @@ def _find_phrase_span(
                     norm_text,
                     core,
                     allow_fuzzy=True,
-                    fuzzy_threshold=max(fuzzy_threshold, 0.78),
+                    fuzzy_threshold=max(fuzzy_threshold, 0.85),
                 )
 
     return None
@@ -472,11 +513,12 @@ def _is_only_courtesy(text: str) -> bool:
     return not words or all(w in _COURTESY_WORDS for w in words)
 
 
-def _match_control_action(words: list[str]) -> Optional[ActionType]:
+def _match_control_action(words: list[str], *, pre_wake: bool = False) -> Optional[ActionType]:
     """
     Match control actions ('skip', 'stop', 'pause', 'resume', 'count') from
     normalized words spoken after (or just before) the wake word.
-    Handles natural filler prefixes, multi-word phrases, and Whisper phonetic typos.
+    Handles natural filler prefixes, multi-word phrases, and Whisper phonetic typos
+    while guarding against everyday Spanish false positives.
     """
     if not words:
         return None
@@ -494,29 +536,34 @@ def _match_control_action(words: list[str]) -> Optional[ActionType]:
 
     meaningful_text = " ".join(meaningful)
 
-    if len(meaningful) <= 8:
+    if len(meaningful) <= 6:
         for phrase, action in _CONTROL_PHRASES:
             if meaningful_text == phrase or meaningful_text.startswith(f"{phrase} "):
                 return action
 
-    if meaningful == ["play"]:
+    if meaningful == ["play"] and not pre_wake:
         return "resume"
+    if meaningful == ["cuenta"] and not pre_wake:
+        return "count"
 
     first = meaningful[0]
+    if pre_wake and first not in _PRE_WAKE_SAFE_WORDS:
+        return None
+
     if first in _CONTROL_ALIASES:
         if first == "para" and len(meaningful) >= 2 and meaningful[1] in _PARA_PREPOSITION_FOLLOWERS:
             return None
-        max_words = 5 if first in {"para", "pasa"} else 8
+        max_words = 4 if first in _AMBIGUOUS_SINGLE_CONTROLS else 6
         if len(meaningful) <= max_words:
             return _CONTROL_ALIASES[first]
 
-    # Fuzzy fallback for Whisper misspellings of control verbs (e.g., "skipea" -> "esquipe", "skipia")
-    if len(first) >= 5 and first not in _PLAY_ACTION_WORDS and len(meaningful) <= 8:
+    # Fuzzy fallback only for distinctive control roots (e.g., "skipea" -> "skipeaa", "esquipea")
+    if len(first) >= 6 and first not in _PLAY_ACTION_WORDS and len(meaningful) <= 6:
         best_action: Optional[ActionType] = None
         best_ratio = 0.0
         for key in _FUZZY_CONTROL_KEYS:
             ratio = SequenceMatcher(None, first, key).ratio()
-            if ratio >= 0.82 and ratio > best_ratio:
+            if ratio >= 0.86 and ratio > best_ratio:
                 best_ratio = ratio
                 best_action = _CONTROL_ALIASES[key]
         if best_action is not None:
@@ -550,7 +597,7 @@ def parse_voice_command(
         normalize_text(k): v for k, v in triggers.items() if normalize_text(k)
     }
 
-    wake_span = _find_phrase_span(norm_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.75)
+    wake_span = _find_phrase_span(norm_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.82)
     if wake_span is not None:
         words = norm_text.split()
         before_words = words[: wake_span[0]]
@@ -559,7 +606,7 @@ def parse_voice_command(
 
         # Case 1A: Wake word + control word/phrase (e.g., "el pichula para", "el pichula skipea esta canción", "el pichula dame la cuenta")
         if after_words:
-            control_action = _match_control_action(after_words)
+            control_action = _match_control_action(after_words, pre_wake=False)
             if control_action is not None:
                 return VoiceCommand(
                     action=control_action,
@@ -568,10 +615,10 @@ def parse_voice_command(
                     source="control",
                 )
 
-        # Case 1A-bis: Control word right BEFORE wake word when nothing follows
+        # Case 1A-bis: Unambiguous control word right BEFORE wake word when nothing follows
         # (e.g., "skipea, el pichula", "para la música, el pichula")
-        if before_words and len(before_words) <= 5 and (not after_text or _is_only_courtesy(after_text)):
-            pre_action = _match_control_action(before_words)
+        if before_words and len(before_words) <= 4 and (not after_text or _is_only_courtesy(after_text)):
+            pre_action = _match_control_action(before_words, pre_wake=True)
             if pre_action is not None:
                 return VoiceCommand(
                     action=pre_action,
@@ -584,7 +631,7 @@ def parse_voice_command(
         # e.g., "El pichula, pone Linkin Park" / "El pichula, reproduce esta canción..."
         # If the wake word was repeated inside the same clip, trim before the repetition
         # so we don't send duplicated wake words into the YouTube search query.
-        repeat_span = _find_phrase_span(after_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.78)
+        repeat_span = _find_phrase_span(after_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.84)
         if repeat_span is not None:
             before_repeat = " ".join(after_words[: repeat_span[0]]).strip()
             after_repeat = " ".join(after_words[repeat_span[1] :]).strip()
@@ -676,14 +723,14 @@ def has_wake_word_with_payload(
     if not norm_text or not norm_wake:
         return False
 
-    wake_span = _find_phrase_span(norm_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.75)
+    wake_span = _find_phrase_span(norm_text, norm_wake, allow_fuzzy=True, fuzzy_threshold=0.82)
     if wake_span is None:
         return False
 
     words = norm_text.split()
     before_words = words[: wake_span[0]]
     after_words = words[wake_span[1] :]
-    if not after_words or len(after_words) > 10:
+    if not after_words or len(after_words) > 8:
         return False
     if _is_only_courtesy(" ".join(after_words)):
         return False
@@ -694,17 +741,18 @@ def has_wake_word_with_payload(
 
 
 def build_refiner_prompt(wake_word: str) -> str:
-    """Bilingual hint for Stage-2 cloud refinement (Groq whisper-large-v3-turbo)."""
+    """Concise bilingual vocabulary hint for Stage-2 cloud refinement (Groq whisper-large-v3-turbo)."""
     return (
-        f"{wake_word.strip()}: pone, poneme, reproduce, skipea, salta, para, pausa, sigue, count, dame la cuenta. "
-        "Comandos de voz o petición de canción o artista de YouTube (nombres en español o inglés)."
+        f"Asistente de música en español llamado {wake_word.strip()}. "
+        "Puede incluir nombres de canciones o artistas en español o inglés y el verbo skipea."
     )
 
 
 def build_whisper_prompt(wake_word: str, triggers: Dict[str, TriggerEntry]) -> str:
     """
-    Build a concise vocabulary hint so Whisper spells custom keywords (like 'Pichula')
-    and Spanglish commands ('skipea') properly without full templates that cause hallucinations.
+    Keep the Stage-1 Whisper prompt strictly to custom nouns (NOT command lists like
+    'pone, skipea, para, count'), because Whisper frequently echoes command-word lists
+    on silence/noise and causes false positives.
     """
     keywords = [wake_word.strip()]
     seen_lower = {wake_word.strip().lower()}
@@ -712,9 +760,5 @@ def build_whisper_prompt(wake_word: str, triggers: Dict[str, TriggerEntry]) -> s
         if entry.keyword and entry.keyword.lower() not in seen_lower:
             keywords.append(entry.keyword)
             seen_lower.add(entry.keyword.lower())
-    for hint in ("pone", "poneme", "skipea", "salta", "para", "pausa", "sigue", "count"):
-        if hint not in seen_lower:
-            keywords.append(hint)
-            seen_lower.add(hint)
     joined = ", ".join(dict.fromkeys(keywords))
     return f"{joined}."

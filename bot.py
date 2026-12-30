@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 import time
 from typing import Dict, Optional
@@ -18,7 +19,7 @@ from matcher import (
     parse_voice_command,
 )
 from transcriber import BaseTranscriber, HybridTranscriber, create_transcriber
-from voice_listener import VoiceTriggerSink
+from voice_listener import VoiceTriggerSink, install_opus_payload_filter
 from youtube_player import UserFacingError, YouTubeAudioManager, stop_audio_only
 
 logging.basicConfig(
@@ -62,7 +63,7 @@ class VoiceYouTubeBot(commands.Bot):
 
     def _get_stt_semaphore(self, guild_id: int) -> asyncio.Semaphore:
         if guild_id not in self._stt_semaphores:
-            self._stt_semaphores[guild_id] = asyncio.Semaphore(1)
+            self._stt_semaphores[guild_id] = asyncio.Semaphore(2)
         return self._stt_semaphores[guild_id]
 
     def is_debug_transcripts_enabled(self, guild_id: int) -> bool:
@@ -397,6 +398,7 @@ class VoiceYouTubeBot(commands.Bot):
             debug_clips_dir=self.cfg.debug_clips_dir,
         )
         vc.listen(sink)
+        install_opus_payload_filter(vc)
 
         # Send a few silent Opus frames so Discord's voice server starts forwarding
         # incoming RTP packets immediately (even before the bot plays audio).
@@ -452,8 +454,12 @@ class VoiceYouTubeBot(commands.Bot):
     ) -> None:
         resolved_id, display_name, mention = await self._resolve_voice_speaker(guild_id, user, user_id)
 
+        queued_at = time.monotonic()
         sem = self._get_stt_semaphore(guild_id)
         async with sem:
+            if (time.monotonic() - queued_at) > 6.0:
+                log.debug("Descartando audio atrasado (>6s en cola) de %s", display_name)
+                return
             prompt = build_whisper_prompt(self.cfg.wake_word, self.triggers.all())
             try:
                 transcript = await self.transcriber.transcribe(wav_bytes, prompt=prompt)
@@ -1150,6 +1156,21 @@ def main() -> None:
         sys.exit(1)
 
     _ensure_opus_loaded()
+    try:
+        log_file = cfg.data_dir / "bot.log"
+        file_handler = RotatingFileHandler(
+            log_file,
+            maxBytes=2_000_000,
+            backupCount=2,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(
+            logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s", "%Y-%m-%d %H:%M:%S")
+        )
+        logging.getLogger().addHandler(file_handler)
+    except Exception:
+        log.warning("No se pudo abrir archivo de log rotativo bot.log", exc_info=True)
+
     bot = VoiceYouTubeBot(cfg)
     bot.run(cfg.discord_token, log_handler=None)
 

@@ -907,3 +907,40 @@ def test_audio_normalization_equalizes_quiet_and_loud_tracks(tmp_path: Path):
     rms_loud = _avg_rms(loud_wav)
     assert rms_quiet > 2000
     assert abs(rms_quiet - rms_loud) / max(rms_quiet, rms_loud) < 0.05
+
+
+def test_false_positive_guards_and_prompt_echo_rejection():
+    from voice_listener import install_opus_payload_filter
+
+    # Everyday Spanish sentences that previously triggered false positives
+    false_positives = [
+        "que chula pasa esa jugada",
+        "la pelicula cuenta la historia",
+        "esa pelicula sigue buena",
+        "la pelicula cambia al final",
+        "que pasa pichula",
+        "el pichula me robo la cuenta",
+        "el pichula equipo completo",
+        "el pichula pasa por ahi",
+        "el pichula cuenta un chiste",
+    ]
+    for phrase in false_positives:
+        assert parse_voice_command(phrase, wake_word="el pichula", triggers={}) is None, phrase
+
+    # Whisper prompt echoes and repetition loops are filtered out
+    assert _clean_transcript("el pichula.", prompt="el pichula.") == ""
+    assert _clean_transcript("Gracias. Gracias. Gracias.") == ""
+    assert _clean_transcript("El pichula, pone Linkin Park", prompt="el pichula.") == "El pichula, pone Linkin Park"
+
+    # Non-Opus RTP payload filter blocks video/screenshare packets (payload != 120)
+    received: list[int] = []
+
+    class FakeRouter:
+        def feed_rtp(self, packet):
+            received.append(packet.payload)
+
+    fake_vc = SimpleNamespace(_reader=SimpleNamespace(packet_router=FakeRouter()))
+    install_opus_payload_filter(fake_vc)
+    fake_vc._reader.packet_router.feed_rtp(SimpleNamespace(payload=103, ssrc=15488))
+    fake_vc._reader.packet_router.feed_rtp(SimpleNamespace(payload=120, ssrc=15488))
+    assert received == [120]

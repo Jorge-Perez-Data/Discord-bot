@@ -111,6 +111,7 @@ class _UserSpeechBuffer:
     last_voice_at: float = field(default_factory=time.monotonic)
     last_packet_at: float = field(default_factory=time.monotonic)
     active_voice_bytes: int = 0
+    peak_rms: float = 0.0
 
     @property
     def total_seconds(self) -> float:
@@ -119,6 +120,42 @@ class _UserSpeechBuffer:
     @property
     def active_voice_seconds(self) -> float:
         return self.active_voice_bytes / DISCORD_BYTES_PER_SECOND
+
+
+# Discord Opus audio RTP payload type (video/screenshare/RTX packets use other payload types)
+DISCORD_OPUS_PAYLOAD_TYPE = 120
+
+
+def install_opus_payload_filter(vc: voice_recv.VoiceRecvClient) -> None:
+    """
+    Wrap VoiceRecvClient's PacketRouter.feed_rtp to drop non-Opus RTP packets
+    (e.g., screen-share video / RTX packets) before they hit OpusDecoder and
+    spam 'Opus decode error: corrupted stream'.
+    """
+    reader = getattr(vc, "_reader", None)
+    router = getattr(reader, "packet_router", None)
+    if router is None or getattr(router, "_opus_payload_filtered", False):
+        return
+
+    original_feed = router.feed_rtp
+    dropped = {"count": 0}
+
+    def _filtered_feed_rtp(packet) -> None:
+        payload = getattr(packet, "payload", DISCORD_OPUS_PAYLOAD_TYPE)
+        if payload != DISCORD_OPUS_PAYLOAD_TYPE:
+            dropped["count"] += 1
+            if dropped["count"] == 1 or dropped["count"] % 500 == 0:
+                log.debug(
+                    "Ignorando paquete RTP no-Opus (payload=%s, ssrc=%s, total=%d)",
+                    payload,
+                    getattr(packet, "ssrc", "?"),
+                    dropped["count"],
+                )
+            return
+        original_feed(packet)
+
+    router.feed_rtp = _filtered_feed_rtp  # type: ignore[method-assign]
+    router._opus_payload_filtered = True  # type: ignore[attr-defined]
 
 
 # Pre-roll / silence padding constants to prevent clipped consonants and smashed words
@@ -281,6 +318,8 @@ class VoiceTriggerSink(voice_recv.AudioSink):
             if is_voice:
                 buf.last_voice_at = now
                 buf.active_voice_bytes += len(pcm)
+                if rms > buf.peak_rms:
+                    buf.peak_rms = rms
 
             if buf.total_seconds >= self.max_speech_seconds:
                 ready_to_dispatch = self._buffers.pop(key_id, None)
@@ -306,6 +345,9 @@ class VoiceTriggerSink(voice_recv.AudioSink):
 
     def _finalize_buffer(self, buf: _UserSpeechBuffer) -> None:
         if buf.active_voice_seconds < self.min_speech_seconds:
+            return
+        min_peak = max(self.rms_threshold * 1.15, self.rms_threshold + 60)
+        if buf.peak_rms < min_peak:
             return
 
         mono_16k = pcm48k_stereo_to_16k_mono(bytes(buf.chunks))
