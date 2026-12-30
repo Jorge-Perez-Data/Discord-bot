@@ -155,9 +155,17 @@ def test_matcher_dynamic_youtube_prompt_after_wake_word():
 def test_matcher_voice_controls_after_wake_word():
     triggers = _make_triggers()
     assert parse_voice_command("El pichula para", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("El pichula, para ya", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("¡El pichula! ¡Para, por favor!", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("Oye, el pichula para porfa", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("El pichula, para todo", wake_word="el pichula", triggers=triggers).action == "stop"
     assert parse_voice_command("El pichula, para la canción", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("El pichula, para este tema", wake_word="el pichula", triggers=triggers).action == "stop"
     assert parse_voice_command("El pichula, corta la música", wake_word="el pichula", triggers=triggers).action == "stop"
+    assert parse_voice_command("El pichula, corta la wea", wake_word="el pichula", triggers=triggers).action == "stop"
     assert parse_voice_command("El pichula siguiente", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, salta esta canción", wake_word="el pichula", triggers=triggers).action == "skip"
+    assert parse_voice_command("El pichula, cambia esta", wake_word="el pichula", triggers=triggers).action == "skip"
     assert parse_voice_command("El pichula, skipea", wake_word="el pichula", triggers=triggers).action == "skip"
     assert parse_voice_command("El pichula, skipea esta canción", wake_word="el pichula", triggers=triggers).action == "skip"
     assert parse_voice_command("El pichula, esquipea", wake_word="el pichula", triggers=triggers).action == "skip"
@@ -171,8 +179,15 @@ def test_matcher_voice_controls_after_wake_word():
     assert parse_voice_command("Para la música, el pichula", wake_word="el pichula", triggers=triggers).action == "stop"
     assert parse_voice_command("El pichula pon pausa", wake_word="el pichula", triggers=triggers).action == "pause"
     assert parse_voice_command("El pichula quita la pausa", wake_word="el pichula", triggers=triggers).action == "resume"
-    # Preposition "para" in casual speech must NOT trigger stop
+    assert parse_voice_command("El pichula sigue porfa", wake_word="el pichula", triggers=triggers).action == "resume"
+    assert parse_voice_command("El pichula sigue la música", wake_word="el pichula", triggers=triggers).action == "resume"
+    # Preposition "para" and conversational verbs in casual speech must NOT trigger controls
     assert parse_voice_command("El pichula para mí es el mejor bot", wake_word="el pichula", triggers={}) is None
+    assert parse_voice_command(
+        "¿Podemos abrir la cámara corazada con tan solo dispararle en gente a hacer el pichula para hacerlo?",
+        wake_word="el pichula",
+        triggers={},
+    ) is None
     assert parse_voice_command("El pichula pausa", wake_word="el pichula", triggers=triggers).action == "pause"
     assert parse_voice_command("El pichula sigue", wake_word="el pichula", triggers=triggers).action == "resume"
     assert parse_voice_command("El pichula, dame la cuenta", wake_word="el pichula", triggers=triggers).action == "count"
@@ -522,8 +537,10 @@ def test_hybrid_stt_mode_gating_and_fallback():
     async def _run():
         bot = VoiceYouTubeBot(with_key_cfg)
         captured: list[str] = []
+        stage1_prompts: list[str] = []
 
         async def _fake_local(wav, *, prompt=""):
+            stage1_prompts.append(prompt)
             return "El pichula pon, dey, viva voz."
 
         async def _fake_cloud(wav, *, prompt=""):
@@ -539,6 +556,7 @@ def test_hybrid_stt_mode_gating_and_fallback():
 
         fake_user = SimpleNamespace(id=42, display_name="Kyor", mention="<@42>")
         await bot._handle_voice_utterance(999, fake_user, 42, b"RIFFfake")
+        assert stage1_prompts == [""]  # Stage 1 runs without wake-word prompt bias
         assert captured == ["El pichula, pone JB the voice"]
 
         # Verify graceful fallback if Groq throws an error (e.g., 429)
@@ -563,7 +581,7 @@ def test_hybrid_stt_mode_gating_and_fallback():
         await bot._handle_voice_utterance(999, fake_user, 42, b"RIFFfake")
         assert captured == ["El pichula, skipea."]
 
-        # Verify valid local command is NOT lost if Groq drops the wake word
+        # Verify valid local command is NOT lost if Groq drops ONLY the wake word
         async def _dropped_wake_cloud(wav, *, prompt=""):
             return "pone Linkin Park"
 
@@ -572,6 +590,16 @@ def test_hybrid_stt_mode_gating_and_fallback():
         captured.clear()
         await bot._handle_voice_utterance(999, fake_user, 42, b"RIFFfake")
         assert captured == ["El pichula pon, dey, viva voz."]
+
+        # Verify Groq cancels a local hallucination when it hears completely unrelated speech
+        async def _debunked_cloud(wav, *, prompt=""):
+            return "¡Hasta la próxima!"
+
+        bot.transcriber.local.transcribe = _fake_local  # type: ignore[attr-defined]
+        bot.transcriber.cloud.transcribe = _debunked_cloud  # type: ignore[attr-defined]
+        captured.clear()
+        await bot._handle_voice_utterance(999, fake_user, 42, b"RIFFfake")
+        assert captured == ["¡Hasta la próxima!"]
 
     asyncio.run(_run())
 
@@ -923,9 +951,28 @@ def test_false_positive_guards_and_prompt_echo_rejection():
         "el pichula equipo completo",
         "el pichula pasa por ahi",
         "el pichula cuenta un chiste",
+        # Preposition "para" + infinitives/enclitics/nouns & mid-sentence mentions
+        "¿Podemos abrir la cámara corazada con tan solo dispararle en gente a hacer el pichula para hacerlo?",
+        "¿Podemos abrir la cámara corazada con tan solo dispararle en gente a hacer el pichula para?",
+        "el pichula para hacerlo",
+        "el pichula para entrar",
+        "el pichula para nada",
+        "el pichula para eso",
+        "el pichula sigue jugando",
+        "el pichula salta ahi",
+        "el pichula cambia de arma",
+        "el pichula corta el cable",
     ]
     for phrase in false_positives:
         assert parse_voice_command(phrase, wake_word="el pichula", triggers={}) is None, phrase
+
+    assert (
+        has_wake_word_with_payload(
+            "¿Podemos abrir la cámara corazada con tan solo dispararle en gente a hacer el pichula para hacerlo?",
+            wake_word="el pichula",
+        )
+        is False
+    )
 
     # Whisper prompt echoes and repetition loops are filtered out
     assert _clean_transcript("el pichula.", prompt="el pichula.") == ""

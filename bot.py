@@ -14,7 +14,6 @@ from config import BotConfig, TriggerStore, load_config
 from counter import PichulaCounterStore, count_pichula_occurrences
 from matcher import (
     build_refiner_prompt,
-    build_whisper_prompt,
     has_wake_word_with_payload,
     parse_voice_command,
 )
@@ -460,9 +459,10 @@ class VoiceYouTubeBot(commands.Bot):
             if (time.monotonic() - queued_at) > 6.0:
                 log.debug("Descartando audio atrasado (>6s en cola) de %s", display_name)
                 return
-            prompt = build_whisper_prompt(self.cfg.wake_word, self.triggers.all())
+            # Run Stage-1 transcription WITHOUT an initial_prompt so Whisper does not
+            # hallucinate the wake word into background audio, TikToks, or mumbled speech.
             try:
-                transcript = await self.transcriber.transcribe(wav_bytes, prompt=prompt)
+                transcript = await self.transcriber.transcribe(wav_bytes, prompt="")
             except Exception as exc:
                 log.error("Error transcribiendo voz de %s: %s", display_name, exc)
                 return
@@ -494,13 +494,32 @@ class VoiceYouTubeBot(commands.Bot):
                     )
                     transcript = refined
                 else:
-                    log.info(
-                        "[Voz refinada descartada | %s] %s: %r (manteniendo local %r)",
-                        guild_id,
-                        display_name,
-                        refined,
-                        transcript,
+                    # Keep the local command ONLY if Groq merely dropped the leading
+                    # wake word while still hearing a valid command (e.g. "pone Linkin Park").
+                    # If Groq heard completely unrelated speech (e.g. "¡Hasta la próxima!"),
+                    # trust Groq and cancel the local hallucination.
+                    prefixed_refined_cmd = parse_voice_command(
+                        f"{self.cfg.wake_word} {refined}",
+                        wake_word=self.cfg.wake_word,
+                        triggers=triggers,
                     )
+                    if prefixed_refined_cmd is not None:
+                        log.info(
+                            "[Voz refinada descartada | %s] %s: %r (manteniendo local %r)",
+                            guild_id,
+                            display_name,
+                            refined,
+                            transcript,
+                        )
+                    else:
+                        log.info(
+                            "[Voz refinada canceló falso positivo | %s] %s: %r -> %r",
+                            guild_id,
+                            display_name,
+                            transcript,
+                            refined,
+                        )
+                        transcript = refined
 
         log.info("[Voz | %s] %s: %s", guild_id, display_name, transcript)
 

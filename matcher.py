@@ -128,22 +128,30 @@ _CONTROL_LEAD_FILLERS = _COURTESY_WORDS | {
     "ver",
 }
 
-_PARA_PREPOSITION_FOLLOWERS = {
-    "mi",
-    "ti",
-    "que",
-    "ver",
-    "jugar",
-    "hacer",
-    "ir",
-    "ser",
-    "estar",
-    "el",
-    "ellos",
-    "nosotros",
-    "eso",
-    "esto",
-}
+# Strict tail whitelist for ambiguous single-word controls ("para", "cambia",
+# "sigue", "salta", "corta") when NOT matched by an explicit media phrase in
+# _CONTROL_PHRASES. Using a whitelist instead of a blacklist prevents everyday
+# Spanish phrases ("para hacerlo", "para entrar", "sigue jugando", "cambia de arma",
+# "salta ahí", "corta el cable") from falsely triggering stop/skip/resume.
+_AMBIGUOUS_CONTROL_TAIL_WORDS = frozenset(
+    {
+        "ya",
+        "ahora",
+        "altiro",
+        "altoque",
+        "por",
+        "favor",
+        "porfa",
+        "porfis",
+        "pls",
+        "please",
+        "weon",
+        "wn",
+        "po",
+        "todo",
+        "nomas",
+    }
+)
 
 _CONTROL_ALIASES: Dict[str, ActionType] = {
     # Stop
@@ -284,8 +292,16 @@ _CONTROL_PHRASES: Tuple[Tuple[str, ActionType], ...] = (
     ("cambia de cancion", "skip"),
     ("cambia de tema", "skip"),
     ("cambia el tema", "skip"),
+    ("cambia este tema", "skip"),
     ("cambia la cancion", "skip"),
+    ("cambia esta cancion", "skip"),
+    ("cambia la musica", "skip"),
+    ("cambia esta", "skip"),
     ("salta la cancion", "skip"),
+    ("salta esta cancion", "skip"),
+    ("salta el tema", "skip"),
+    ("salta este tema", "skip"),
+    ("salta el video", "skip"),
     ("salta esta", "skip"),
     ("skipea la cancion", "skip"),
     ("skipea esta", "skip"),
@@ -302,6 +318,10 @@ _CONTROL_PHRASES: Tuple[Tuple[str, ActionType], ...] = (
     ("quita la pausa", "resume"),
     ("saca pausa", "resume"),
     ("saca la pausa", "resume"),
+    ("sigue la musica", "resume"),
+    ("sigue con la musica", "resume"),
+    ("sigue la cancion", "resume"),
+    ("sigue con la cancion", "resume"),
     ("dale play", "resume"),
     ("pon play", "resume"),
     ("pone play", "resume"),
@@ -312,9 +332,28 @@ _CONTROL_PHRASES: Tuple[Tuple[str, ActionType], ...] = (
     ("quita la cancion", "stop"),
     ("saca la cancion", "stop"),
     ("para la musica", "stop"),
+    ("para esta musica", "stop"),
+    ("para esa musica", "stop"),
     ("para la cancion", "stop"),
+    ("para esta cancion", "stop"),
+    ("para esa cancion", "stop"),
+    ("para el tema", "stop"),
+    ("para este tema", "stop"),
+    ("para ese tema", "stop"),
+    ("para el video", "stop"),
+    ("para este video", "stop"),
+    ("para ese video", "stop"),
+    ("para el audio", "stop"),
+    ("para este audio", "stop"),
+    ("para la wea", "stop"),
+    ("para el bot", "stop"),
     ("corta la musica", "stop"),
+    ("corta esta musica", "stop"),
     ("corta la cancion", "stop"),
+    ("corta esta cancion", "stop"),
+    ("corta el tema", "stop"),
+    ("corta el video", "stop"),
+    ("corta la wea", "stop"),
     ("pasa la cancion", "skip"),
     ("pasa este tema", "skip"),
     ("pasa esta cancion", "skip"),
@@ -513,7 +552,12 @@ def _is_only_courtesy(text: str) -> bool:
     return not words or all(w in _COURTESY_WORDS for w in words)
 
 
-def _match_control_action(words: list[str], *, pre_wake: bool = False) -> Optional[ActionType]:
+def _match_control_action(
+    words: list[str],
+    *,
+    pre_wake: bool = False,
+    before_words: Optional[list[str]] = None,
+) -> Optional[ActionType]:
     """
     Match control actions ('skip', 'stop', 'pause', 'resume', 'count') from
     normalized words spoken after (or just before) the wake word.
@@ -535,15 +579,16 @@ def _match_control_action(words: list[str], *, pre_wake: bool = False) -> Option
         return None
 
     meaningful_text = " ".join(meaningful)
+    non_filler_before = [w for w in (before_words or []) if w not in _CONTROL_LEAD_FILLERS]
 
     if len(meaningful) <= 6:
         for phrase, action in _CONTROL_PHRASES:
             if meaningful_text == phrase or meaningful_text.startswith(f"{phrase} "):
                 return action
 
-    if meaningful == ["play"] and not pre_wake:
+    if meaningful == ["play"] and not pre_wake and len(non_filler_before) <= 1:
         return "resume"
-    if meaningful == ["cuenta"] and not pre_wake:
+    if meaningful == ["cuenta"] and not pre_wake and len(non_filler_before) <= 1:
         return "count"
 
     first = meaningful[0]
@@ -551,10 +596,17 @@ def _match_control_action(words: list[str], *, pre_wake: bool = False) -> Option
         return None
 
     if first in _CONTROL_ALIASES:
-        if first == "para" and len(meaningful) >= 2 and meaningful[1] in _PARA_PREPOSITION_FOLLOWERS:
-            return None
-        max_words = 4 if first in _AMBIGUOUS_SINGLE_CONTROLS else 6
-        if len(meaningful) <= max_words:
+        if first in _AMBIGUOUS_SINGLE_CONTROLS:
+            # Bare conversational verbs ("para", "cambia", "sigue", "salta", "corta")
+            # are only accepted when directly addressing the bot at the start of the
+            # clip and followed at most by courtesy/urgency fillers (strict whitelist).
+            if len(non_filler_before) > 1:
+                return None
+            tail = meaningful[1:]
+            if len(tail) > 3 or not all(w in _AMBIGUOUS_CONTROL_TAIL_WORDS for w in tail):
+                return None
+            return _CONTROL_ALIASES[first]
+        if len(meaningful) <= 6:
             return _CONTROL_ALIASES[first]
 
     # Fuzzy fallback only for distinctive control roots (e.g., "skipea" -> "skipeaa", "esquipea")
@@ -606,7 +658,11 @@ def parse_voice_command(
 
         # Case 1A: Wake word + control word/phrase (e.g., "el pichula para", "el pichula skipea esta canción", "el pichula dame la cuenta")
         if after_words:
-            control_action = _match_control_action(after_words, pre_wake=False)
+            control_action = _match_control_action(
+                after_words,
+                pre_wake=False,
+                before_words=before_words,
+            )
             if control_action is not None:
                 return VoiceCommand(
                     action=control_action,
